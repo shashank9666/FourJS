@@ -552,6 +552,115 @@ impl WgpuDevice {
     }
 
     #[napi]
+    pub fn render_csm_timed(
+        &self,
+        shadow_color_view: &WgpuTextureView,
+        csm0_depth: &WgpuTextureView,
+        csm1_depth: &WgpuTextureView,
+        csm2_depth: &WgpuTextureView,
+        main_color_view: &WgpuTextureView,
+        main_depth_view: &WgpuTextureView,
+        pipeline: &WgpuRenderPipeline,
+        bind_group: &WgpuBindGroup,
+        vb: &WgpuBuffer,
+        ib: &WgpuBuffer,
+        ind0: &WgpuBuffer,
+        ind1: &WgpuBuffer,
+        ind2: &WgpuBuffer,
+        ind_main: &WgpuBuffer,
+        query_set: &WgpuQuerySet,
+        resolve_buffer: &WgpuBuffer,
+        read_buffer: &WgpuBuffer,
+    ) -> Result<()> {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: None,
+        });
+
+        let cascades = [
+            (csm0_depth, ind0, true, false),
+            (csm1_depth, ind1, false, false),
+            (csm2_depth, ind2, false, false),
+        ];
+
+        for (i, (depth_v, ind_b, is_first, _)) in cascades.iter().enumerate() {
+            let tw = if *is_first {
+                Some(wgpu::RenderPassTimestampWrites {
+                    query_set: &query_set.query_set,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                })
+            } else {
+                None
+            };
+            let _ = i;
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &shadow_color_view.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_v.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: tw,
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(&pipeline.pipeline);
+            rpass.set_bind_group(0, bind_group.bind_group.as_ref(), &[]);
+            rpass.set_vertex_buffer(0, vb.buffer.slice(..));
+            rpass.set_index_buffer(ib.buffer.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed_indirect(&ind_b.buffer, 0);
+        }
+
+        {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &main_color_view.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.05, g: 0.06, b: 0.1, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &main_depth_view.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: Some(wgpu::RenderPassTimestampWrites {
+                    query_set: &query_set.query_set,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: Some(1),
+                }),
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(&pipeline.pipeline);
+            rpass.set_bind_group(0, bind_group.bind_group.as_ref(), &[]);
+            rpass.set_vertex_buffer(0, vb.buffer.slice(..));
+            rpass.set_index_buffer(ib.buffer.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed_indirect(&ind_main.buffer, 0);
+        }
+
+        encoder.resolve_query_set(&query_set.query_set, 0..2, &resolve_buffer.buffer, 0);
+        encoder.copy_buffer_to_buffer(&resolve_buffer.buffer, 0, &read_buffer.buffer, 0, 16);
+        self.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
+    #[napi]
     pub fn render_lod_indirect_timed(
         &self,
         color_view: &WgpuTextureView,
