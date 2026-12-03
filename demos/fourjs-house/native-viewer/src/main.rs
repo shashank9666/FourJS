@@ -57,6 +57,7 @@ struct GpuState {
     ssao_pipeline: wgpu::RenderPipeline, ssao_bgl: wgpu::BindGroupLayout,
     bloom_threshold_pipeline: wgpu::RenderPipeline, bloom_blur_pipeline: wgpu::RenderPipeline, bloom_bgl: wgpu::BindGroupLayout, bloom_blur_bgl: wgpu::BindGroupLayout,
     fxaa_pipeline: wgpu::RenderPipeline, fxaa_bgl: wgpu::BindGroupLayout,
+    blit_pipeline: wgpu::RenderPipeline, blit_bgl: wgpu::BindGroupLayout,
     gbuf_bgl: wgpu::BindGroupLayout, light_bgl: wgpu::BindGroupLayout, hiz_bgl: wgpu::BindGroupLayout, depth_hiz_bgl: wgpu::BindGroupLayout,
     ssr_bgl: wgpu::BindGroupLayout, composite_bgl: wgpu::BindGroupLayout,
     tex_sampler: wgpu::Sampler, nearest: wgpu::Sampler, shadow_sampler: wgpu::Sampler,
@@ -425,7 +426,7 @@ fn build_ssr_pipeline(device:&wgpu::Device)->(wgpu::RenderPipeline,wgpu::BindGro
         primitive:wgpu::PrimitiveState::default(),depth_stencil:None,multisample:Default::default(),multiview:None,cache:None});
     (p,bgl)
 }
-fn build_composite_pipeline(device:&wgpu::Device,surface_fmt:wgpu::TextureFormat)->(wgpu::RenderPipeline,wgpu::BindGroupLayout){
+fn build_composite_pipeline(device:&wgpu::Device)->(wgpu::RenderPipeline,wgpu::BindGroupLayout){
     let sm=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("comp"),source:wgpu::ShaderSource::Wgsl(post_shader().into())});
     let bgl=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("comp_bgl"),entries:&[
         wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
@@ -439,7 +440,7 @@ fn build_composite_pipeline(device:&wgpu::Device,surface_fmt:wgpu::TextureFormat
     let pl=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:None,bind_group_layouts:&[&bgl],push_constant_ranges:&[]});
     let p=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("comp"),layout:Some(&pl),
         vertex:wgpu::VertexState{module:&sm,entry_point:Some("vs"),buffers:&[],compilation_options:Default::default()},
-        fragment:Some(wgpu::FragmentState{module:&sm,entry_point:Some("fs"),targets:&[Some(wgpu::ColorTargetState{format:surface_fmt,blend:Some(wgpu::BlendState::REPLACE),write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),
+        fragment:Some(wgpu::FragmentState{module:&sm,entry_point:Some("fs"),targets:&[Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba16Float,blend:Some(wgpu::BlendState::REPLACE),write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),
         primitive:wgpu::PrimitiveState::default(),depth_stencil:None,multisample:Default::default(),multiview:None,cache:None});
     (p,bgl)
 }
@@ -575,13 +576,27 @@ fn build_bloom(device:&wgpu::Device)->(wgpu::RenderPipeline,wgpu::RenderPipeline
   let pb=make_fullscreen_pipeline(device,"bloom_b",bloom_blur_shader(),wgpu::TextureFormat::Rgba16Float,&bgl_b2);
   (pt,pb,bgl_t,bgl_b2)
 }
-fn build_fxaa(device:&wgpu::Device)->(wgpu::RenderPipeline,wgpu::BindGroupLayout){
+fn build_fxaa(device:&wgpu::Device,surface_fmt:wgpu::TextureFormat)->(wgpu::RenderPipeline,wgpu::BindGroupLayout){
   let bgl=fullscreen_bgl(device,&[
     wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
     wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
     wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
   ]);
-  (make_fullscreen_pipeline(device,"fxaa",fxaa_shader(),wgpu::TextureFormat::Rgba16Float,&bgl),bgl)
+  (make_fullscreen_pipeline(device,"fxaa",fxaa_shader(),surface_fmt,&bgl),bgl)
+}
+fn build_blit(device:&wgpu::Device,surface_fmt:wgpu::TextureFormat)->(wgpu::RenderPipeline,wgpu::BindGroupLayout){
+  let shader=r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+struct VSOut{@builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32>};
+@vertex fn vs(@builtin(vertex_index) i:u32)->VSOut{ var p=array<vec2<f32>,3>(vec2<f32>(-1.,-3.),vec2<f32>(3.,1.),vec2<f32>(-1.,1.)); var o:VSOut; o.pos=vec4<f32>(p[i],0.,1.); o.uv=o.pos.xy*vec2<f32>(0.5,-0.5)+0.5; return o; }
+@fragment fn fs(i:VSOut)->@location(0) vec4<f32>{ return textureSampleLevel(src,samp,i.uv,0.0); }
+"#;
+  let bgl=fullscreen_bgl(device,&[
+    wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
+    wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
+  ]);
+  (make_fullscreen_pipeline(device,"blit",shader,surface_fmt,&bgl),bgl)
 }
 
 fn build_depth_hiz(device:&wgpu::Device) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
@@ -613,12 +628,13 @@ impl ApplicationHandler for App {
         let (gbuf_pipeline,light_pipeline,hiz_pipeline,gbuf_bgl,light_bgl,hiz_bgl,tex_sampler,nearest) = build_pipelines(&device,format);
         let (depth_hiz_p, depth_hiz_bgl) = build_depth_hiz(&device);
         let (ssr_pipeline, ssr_bgl) = build_ssr_pipeline(&device);
-        let (composite_pipeline, composite_bgl) = build_composite_pipeline(&device, format);
+        let (composite_pipeline, composite_bgl) = build_composite_pipeline(&device);
         let (shadow_pipeline, shadow_bgl) = build_shadow_pipeline(&device);
         let (taa_pipeline, taa_bgl) = build_taa(&device);
         let (ssao_pipeline, ssao_bgl) = build_ssao(&device);
         let (bloom_threshold_pipeline, bloom_blur_pipeline, bloom_bgl, bloom_blur_bgl) = build_bloom(&device);
-        let (fxaa_pipeline, fxaa_bgl) = build_fxaa(&device);
+        let (fxaa_pipeline, fxaa_bgl) = build_fxaa(&device, format);
+        let (blit_pipeline, blit_bgl) = build_blit(&device, format);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor{compare:Some(wgpu::CompareFunction::LessEqual),mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
         let hdr = make_hdr(&device,config.width,config.height);
         let ssr = make_ssr_tex(&device,config.width,config.height);
@@ -715,7 +731,7 @@ impl ApplicationHandler for App {
         ]});
         let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shadow_bg"),layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]});
         let shadow_bgs: Vec<wgpu::BindGroup> = primitives.iter().map(|p| device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]})).collect();
-        self.state = Some(GpuState{ window,surface,device,queue,config,gbuf_pipeline,light_pipeline,hiz_pipeline,depth_hiz_pipeline:depth_hiz_p,ssr_pipeline,composite_pipeline,shadow_pipeline,shadow_bgl,taa_pipeline,taa_bgl,ssao_pipeline,ssao_bgl,bloom_threshold_pipeline,bloom_blur_pipeline,bloom_bgl,bloom_blur_bgl,fxaa_pipeline,fxaa_bgl,gbuf_bgl,light_bgl,hiz_bgl,depth_hiz_bgl,ssr_bgl,composite_bgl,tex_sampler,nearest,shadow_sampler,gbuf,hiz,hdr,ssr,ssao_tex,bloom_a,bloom_b,taa_a,taa_b,taa_history:false,shadow_map,shadow_bg,shadow_ub,light_bg,light_ub,hiz_bgs,depth_hiz_bg,ssr_bg,ssr_ub,composite_bg,composite_ub,taa_bg_a,taa_bg_b,taa_ub,ssao_bg,ssao_ub,bloom_threshold_bg,bloom_blur_h_bg,bloom_blur_v_bg,bloom_ub,fxaa_bg,fxaa_ub,primitives,shadow_bgs,cam_target:Vec3::new(0.0,1.2,0.0),cam_r:12.0,cam_theta:0.8,cam_phi:1.1,dragging:false,panning:false,last_mouse:(0.0,0.0),frames:0,fps_timer:Instant::now(),fps:0.0,frame_index:0,prev_vp:Mat4::IDENTITY,cfg:Cinematic::default() });
+        self.state = Some(GpuState{ window,surface,device,queue,config,gbuf_pipeline,light_pipeline,hiz_pipeline,depth_hiz_pipeline:depth_hiz_p,ssr_pipeline,composite_pipeline,shadow_pipeline,shadow_bgl,taa_pipeline,taa_bgl,ssao_pipeline,ssao_bgl,bloom_threshold_pipeline,bloom_blur_pipeline,bloom_bgl,bloom_blur_bgl,fxaa_pipeline,fxaa_bgl,blit_pipeline,blit_bgl,gbuf_bgl,light_bgl,hiz_bgl,depth_hiz_bgl,ssr_bgl,composite_bgl,tex_sampler,nearest,shadow_sampler,gbuf,hiz,hdr,ssr,ssao_tex,bloom_a,bloom_b,taa_a,taa_b,taa_history:false,shadow_map,shadow_bg,shadow_ub,light_bg,light_ub,hiz_bgs,depth_hiz_bg,ssr_bg,ssr_ub,composite_bg,composite_ub,taa_bg_a,taa_bg_b,taa_ub,ssao_bg,ssao_ub,bloom_threshold_bg,bloom_blur_h_bg,bloom_blur_v_bg,bloom_ub,fxaa_bg,fxaa_ub,primitives,shadow_bgs,cam_target:Vec3::new(0.0,1.2,0.0),cam_r:12.0,cam_theta:0.8,cam_phi:1.1,dragging:false,panning:false,last_mouse:(0.0,0.0),frames:0,fps_timer:Instant::now(),fps:0.0,frame_index:0,prev_vp:Mat4::IDENTITY,cfg:Cinematic::default() });
     }
     fn window_event(&mut self, event_loop:&ActiveEventLoop, _id:WindowId, event:WindowEvent) {
         let Some(s)=self.state.as_mut() else { return };
@@ -877,30 +893,22 @@ fn render(s:&mut GpuState) {
         wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.nearest)},
     ]});
     // FXAA optional: render post to hdr then fxaa to swap? For simplicity apply FXAA as a separate pass on swapchain not possible; do FXAA on post_hdr into an intermediate. Simpler: skip FXAA separate pass, do post directly.
-    if !s.cfg.fxaa {
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("post"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&swap,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
+    // composite -> temp (Rgba16Float), avoid reading/writing same TAA target
+    let post_tmp: &wgpu::TextureView = if s.cfg.taa {
+        if taa_out_is_a { &s.taa_b } else { &s.taa_a }
+    } else { &s.taa_a };
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("post"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:post_tmp,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
         pass.set_pipeline(&s.composite_pipeline); pass.set_bind_group(0,&post_bg,&[]); pass.draw(0..3,0..1);
+    }
+    if s.cfg.fxaa {
+        let fxaa_bg2 = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.fxaa_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.fxaa_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(post_tmp)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("fxaa"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&swap,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
+        pass.set_pipeline(&s.fxaa_pipeline); pass.set_bind_group(0,&fxaa_bg2,&[]); pass.draw(0..3,0..1);
     } else {
-        // re-render post to hdr, then fxaa to swap
-        let fxaa_post = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.composite_bgl,entries:&[
-            wgpu::BindGroupEntry{binding:0,resource:s.composite_ub.as_entire_binding()},
-            wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.hdr)},
-            wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&s.ssr)},
-            wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.albedo)},
-            wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&s.ssao_tex)},
-            wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&s.bloom_a)},
-            wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.nearest)},
-        ]});
-        let fxaa_in = &s.taa_a; // reuse as temp
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("post_fxaa"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:fxaa_in,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
-            pass.set_pipeline(&s.composite_pipeline); pass.set_bind_group(0,&fxaa_post,&[]); pass.draw(0..3,0..1);
-        }
-        let fxaa_bg2 = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.fxaa_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.fxaa_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(fxaa_in)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("fxaa"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&swap,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
-            pass.set_pipeline(&s.fxaa_pipeline); pass.set_bind_group(0,&fxaa_bg2,&[]); pass.draw(0..3,0..1);
-        }
+        let blit_bg = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.blit_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(post_tmp)},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("blit"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&swap,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
+        pass.set_pipeline(&s.blit_pipeline); pass.set_bind_group(0,&blit_bg,&[]); pass.draw(0..3,0..1);
     }
 
     s.queue.submit([enc.finish()]);
