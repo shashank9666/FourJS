@@ -269,7 +269,8 @@ fn project(p:vec3<f32>)->vec3<f32>{ let c=u.vp*vec4<f32>(p,1.0); let n=c.xyz/c.w
   let nS=textureLoad(gN,c,0); let aS=textureLoad(gA,c,0);
   let N=normalize(nS.xyz*2.0-1.0); let rough=nS.w; let met=aS.w;
   let gloss=1.0-rough;
-  if(gloss<0.1){ return vec4<f32>(0.0,0.0,0.0,0.0); }
+  let roughFade=smoothstep(0.45,0.18,rough);
+  if(gloss<0.1 || roughFade<0.001){ return vec4<f32>(0.0,0.0,0.0,0.0); }
   let world=worldFromDepth(i.uv,depth);
   let V=normalize(u.cam.xyz-world);
   let R=reflect(-V,N);
@@ -292,19 +293,19 @@ fn project(p:vec3<f32>)->vec3<f32>{ let c=u.vp*vec4<f32>(p,1.0); let n=c.xyz/c.w
   let skyT = clamp(R.y*0.5+0.5, 0.0, 1.0);
   let skyCol = mix(vec3<f32>(0.62,0.66,0.72), vec3<f32>(0.28,0.48,0.82), pow(skyT,0.7));
   if(!found){
-    let envFade = gloss*gloss * (0.25 + 0.75*met) * strength * 0.6;
+    let envFade = gloss*gloss * (0.25 + 0.75*met) * strength * 0.6 * roughFade * edgeFade(i.uv);
     return vec4<f32>(skyCol, clamp(envFade,0.0,0.5));
   }
   let hitCol=textureSampleLevel(scene,samp,hitUv,0.0).rgb;
   let edge = edgeFade(hitUv) * (1.0 - clamp(t/maxDist,0.0,1.0));
   let reflCol = mix(skyCol, hitCol, edge);
-  let fade = gloss*gloss * (0.35 + 0.65*met) * strength;
+  let fade = gloss*gloss * (0.35 + 0.65*met) * strength * roughFade * edgeFade(i.uv);
   return vec4<f32>(reflCol, clamp(fade*mix(0.45,1.0,edge),0.0,0.85));
 }
 "# }
 
 fn post_shader() -> &'static str { r#"
-struct U { params:vec4<f32>, params2:vec4<f32> };
+struct U { params:vec4<f32>, params2:vec4<f32>, params3:vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var ssr: texture_2d<f32>;
@@ -328,7 +329,7 @@ fn ldt(t:texture_2d<f32>, uv:vec2<f32>, dim:vec2<i32>)->vec4<f32>{ let c=clamp(v
   let dim=vec2<i32>(textureDimensions(hdr));
   let exposure=u.params.x; let vign=u.params.y; let chroma=u.params.z; let grain=u.params.w;
   let sat=u.params2.x; let contrast=u.params2.y; let time=u.params2.z; let ssrOn=u.params2.w;
-  let agxOn = true;
+  let agxOn = u.params3.x > 0.5;
   let uvR=i.uv+vec2<f32>(chroma,0.0); let uvB=i.uv-vec2<f32>(chroma,0.0);
   var base=vec3<f32>(ldt(hdr,uvR,dim).r, ldt(hdr,i.uv,dim).g, ldt(hdr,uvB,dim).b);
   base *= exposure;
@@ -364,7 +365,7 @@ struct BloomUniforms { params:[f32;4] }
 #[repr(C)] #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct FxaaUniforms { params:[f32;4] }
 #[repr(C)] #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct PostUniforms { params:[f32;4], params2:[f32;4] }
+struct PostUniforms { params:[f32;4], params2:[f32;4], params3:[f32;4] }
 #[repr(C)] #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct TransparentUniforms { view_proj:[[f32;4];4], model:[[f32;4];4], n0:[f32;4],n1:[f32;4],n2:[f32;4], mat:[f32;4], mat2:[f32;4], cam:[f32;4], sun_dir:[f32;4], sun_col:[f32;4], amb:[f32;4] }
 
@@ -1250,7 +1251,7 @@ fn render(s:&mut GpuState) {
     s.queue.write_buffer(&s.taa_ub, 0, bytemuck::bytes_of(&taa_u));
     let fxaa_u = FxaaUniforms { params:[s.config.width as f32, s.config.height as f32, 0.0, 0.0] };
     s.queue.write_buffer(&s.fxaa_ub, 0, bytemuck::bytes_of(&fxaa_u));
-    let post_u = PostUniforms { params:[s.cfg.exposure, s.cfg.vignette, s.cfg.chromatic_aberration, s.cfg.film_grain], params2:[s.cfg.saturation, s.cfg.contrast, s.frames as f32 * 0.01, if s.cfg.ssr_enabled {1.0} else {0.0}] };
+    let post_u = PostUniforms { params:[s.cfg.exposure, s.cfg.vignette, s.cfg.chromatic_aberration, s.cfg.film_grain], params2:[s.cfg.saturation, s.cfg.contrast, s.frames as f32 * 0.01, if s.cfg.ssr_enabled {1.0} else {0.0}], params3:[if s.cfg.agx_tonemap {1.0} else {0.0}, 0.0, 0.0, 0.0] };
     s.queue.write_buffer(&s.composite_ub, 0, bytemuck::bytes_of(&post_u));
 
     let mut enc = s.device.create_command_encoder(&Default::default());
