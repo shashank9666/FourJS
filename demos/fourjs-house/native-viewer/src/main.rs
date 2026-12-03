@@ -43,18 +43,8 @@ struct GBuffer {
 }
 struct HiZ { texture: wgpu::Texture, views: Vec<wgpu::TextureView>, mips: u32 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum AaMode { Off, Fxaa, Taa }
-struct Settings {
-    ssr_enabled: bool, ssr_strength: f32, ssr_max_dist: f32,
-    ssao_enabled: bool, ssao_radius: f32, ssao_strength: f32,
-    bloom_enabled: bool, bloom_threshold: f32, bloom_strength: f32,
-    shadows_enabled: bool, aa_mode: AaMode,
-    exposure: f32, sun_intensity: f32, ambient_intensity: f32,
-    time_of_day: f32,
-    vignette: f32, chromatic_aberration: f32, film_grain: f32, saturation: f32, contrast: f32,
-}
-impl Default for Settings { fn default()->Self{ Self{ ssr_enabled:true, ssr_strength:1.0, ssr_max_dist:25.0, ssao_enabled:true, ssao_radius:0.5, ssao_strength:1.0, bloom_enabled:true, bloom_threshold:1.0, bloom_strength:0.35, shadows_enabled:true, aa_mode:AaMode::Taa, exposure:1.0, sun_intensity:2.5, ambient_intensity:1.0, time_of_day:14.0, vignette:0.15, chromatic_aberration:0.003, film_grain:0.0, saturation:1.0, contrast:1.0 } } }
+struct Cinematic { ssr_enabled: bool, ssr_strength: f32, ssr_max_dist: f32, ssao_enabled: bool, ssao_radius: f32, ssao_strength: f32, bloom_enabled: bool, bloom_threshold: f32, bloom_strength: f32, shadows_enabled: bool, taa: bool, fxaa: bool, exposure: f32, sun_intensity: f32, ambient_intensity: f32, time_of_day: f32, vignette: f32, chromatic_aberration: f32, film_grain: f32, saturation: f32, contrast: f32 }
+impl Cinematic { fn default()->Self{ Self{ ssr_enabled:false, ssr_strength:0.0, ssr_max_dist:25.0, ssao_enabled:false, ssao_radius:0.45, ssao_strength:0.0, bloom_enabled:false, bloom_threshold:1.1, bloom_strength:0.0, shadows_enabled:true, taa:true, fxaa:false, exposure:1.08, sun_intensity:3.4, ambient_intensity:0.95, time_of_day:15.0, vignette:0.0, chromatic_aberration:0.0, film_grain:0.0, saturation:1.02, contrast:1.03 } } }
 
 struct GpuState {
     window: Arc<Window>, surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
@@ -85,8 +75,7 @@ struct GpuState {
     dragging: bool, panning: bool, last_mouse: (f64,f64),
     frames: u32, fps_timer: Instant, fps: f32, frame_index: u32,
     prev_vp: Mat4,
-    settings: Settings,
-    egui_ctx: egui::Context, egui_state: egui_winit::State, egui_renderer: egui_wgpu::Renderer,
+    cfg: Cinematic,
 }
 
 fn gbuf_shader() -> &'static str { r#"
@@ -723,15 +712,10 @@ impl ApplicationHandler for App {
         ]});
         let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shadow_bg"),layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]});
         let shadow_bgs: Vec<wgpu::BindGroup> = primitives.iter().map(|p| device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]})).collect();
-        let egui_ctx = egui::Context::default();
-        let egui_state = egui_winit::State::new(egui_ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
-        let egui_renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
-        self.state = Some(GpuState{ window,surface,device,queue,config,gbuf_pipeline,light_pipeline,hiz_pipeline,depth_hiz_pipeline:depth_hiz_p,ssr_pipeline,composite_pipeline,shadow_pipeline,shadow_bgl,taa_pipeline,taa_bgl,ssao_pipeline,ssao_bgl,bloom_threshold_pipeline,bloom_blur_pipeline,bloom_bgl,bloom_blur_bgl,fxaa_pipeline,fxaa_bgl,gbuf_bgl,light_bgl,hiz_bgl,depth_hiz_bgl,ssr_bgl,composite_bgl,tex_sampler,nearest,shadow_sampler,gbuf,hiz,hdr,ssr,ssao_tex,bloom_a,bloom_b,taa_a,taa_b,taa_history:false,shadow_map,shadow_bg,shadow_ub,light_bg,light_ub,hiz_bgs,depth_hiz_bg,ssr_bg,ssr_ub,composite_bg,composite_ub,taa_bg_a,taa_bg_b,taa_ub,ssao_bg,ssao_ub,bloom_threshold_bg,bloom_blur_h_bg,bloom_blur_v_bg,bloom_ub,fxaa_bg,fxaa_ub,primitives,shadow_bgs,cam_target:Vec3::new(0.0,1.2,0.0),cam_r:12.0,cam_theta:0.8,cam_phi:1.1,dragging:false,panning:false,last_mouse:(0.0,0.0),frames:0,fps_timer:Instant::now(),fps:0.0,frame_index:0,prev_vp:Mat4::IDENTITY,settings:Settings::default(),egui_ctx,egui_state,egui_renderer });
+        self.state = Some(GpuState{ window,surface,device,queue,config,gbuf_pipeline,light_pipeline,hiz_pipeline,depth_hiz_pipeline:depth_hiz_p,ssr_pipeline,composite_pipeline,shadow_pipeline,shadow_bgl,taa_pipeline,taa_bgl,ssao_pipeline,ssao_bgl,bloom_threshold_pipeline,bloom_blur_pipeline,bloom_bgl,bloom_blur_bgl,fxaa_pipeline,fxaa_bgl,gbuf_bgl,light_bgl,hiz_bgl,depth_hiz_bgl,ssr_bgl,composite_bgl,tex_sampler,nearest,shadow_sampler,gbuf,hiz,hdr,ssr,ssao_tex,bloom_a,bloom_b,taa_a,taa_b,taa_history:false,shadow_map,shadow_bg,shadow_ub,light_bg,light_ub,hiz_bgs,depth_hiz_bg,ssr_bg,ssr_ub,composite_bg,composite_ub,taa_bg_a,taa_bg_b,taa_ub,ssao_bg,ssao_ub,bloom_threshold_bg,bloom_blur_h_bg,bloom_blur_v_bg,bloom_ub,fxaa_bg,fxaa_ub,primitives,shadow_bgs,cam_target:Vec3::new(0.0,1.2,0.0),cam_r:12.0,cam_theta:0.8,cam_phi:1.1,dragging:false,panning:false,last_mouse:(0.0,0.0),frames:0,fps_timer:Instant::now(),fps:0.0,frame_index:0,prev_vp:Mat4::IDENTITY,cfg:Cinematic::default() });
     }
     fn window_event(&mut self, event_loop:&ActiveEventLoop, _id:WindowId, event:WindowEvent) {
         let Some(s)=self.state.as_mut() else { return };
-        let resp = s.egui_state.on_window_event(&s.window, &event);
-        if resp.consumed { if matches!(event, WindowEvent::CloseRequested) { event_loop.exit(); } if matches!(event, WindowEvent::RedrawRequested) { render(s); } return; }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(sz)=>{ if sz.width>0 && sz.height>0 {
@@ -771,18 +755,18 @@ fn render(s:&mut GpuState) {
     let swap = frame.texture.create_view(&Default::default());
     let cam_pos = s.cam_target + Vec3::new(s.cam_r*s.cam_phi.sin()*s.cam_theta.sin(), s.cam_r*s.cam_phi.cos(), s.cam_r*s.cam_phi.sin()*s.cam_theta.cos());
     let view_mat = Mat4::look_at_rh(cam_pos, s.cam_target, Vec3::Y);
-    let jitter = if s.settings.aa_mode==AaMode::Taa { let j=halton(s.frame_index%16+1); [(j.0-0.5)*2.0/s.config.width as f32, (j.1-0.5)*2.0/s.config.height as f32] } else { [0.0,0.0] };
+    let jitter = if s.cfg.taa { let j=halton(s.frame_index%16+1); [(j.0-0.5)*2.0/s.config.width as f32, (j.1-0.5)*2.0/s.config.height as f32] } else { [0.0,0.0] };
     let mut proj = Mat4::perspective_rh(55f32.to_radians(), s.config.width as f32 / s.config.height.max(1) as f32, 0.1, 200.0);
     proj.z_axis.x += jitter[0]; proj.z_axis.y += jitter[1];
     let vp = proj * view_mat;
     let inv_vp = vp.inverse();
 
-    let sun_angle = (s.settings.time_of_day - 6.0) / 12.0 * std::f32::consts::PI;
+    let sun_angle = (s.cfg.time_of_day - 6.0) / 12.0 * std::f32::consts::PI;
     let sun_dir = Vec3::new(sun_angle.cos()*0.6, sun_angle.sin().max(0.05), 0.4).normalize();
     let day = (sun_dir.y * 1.5 + 0.2).clamp(0.0,1.0);
-    let sun_col = [1.0, 0.95*day+0.6*(1.0-day), 0.85*day+0.5*(1.0-day), 2.5*day * s.settings.sun_intensity];
-    let amb = [0.45+0.25*day, 0.5+0.2*day, 0.65+0.1*day, (0.35+0.25*day) * s.settings.ambient_intensity];
-    let shadow_vp = if s.settings.shadows_enabled {
+    let sun_col = [1.0, 0.95*day+0.6*(1.0-day), 0.85*day+0.5*(1.0-day), 2.5*day * s.cfg.sun_intensity];
+    let amb = [0.45+0.25*day, 0.5+0.2*day, 0.65+0.1*day, (0.35+0.25*day) * s.cfg.ambient_intensity];
+    let shadow_vp = if s.cfg.shadows_enabled {
         let sun_pos = s.cam_target + sun_dir * 30.0;
         let sun_view = Mat4::look_at_rh(sun_pos, s.cam_target, Vec3::Y);
         let sun_proj = Mat4::orthographic_rh(-20.0,20.0,-20.0,20.0,0.5,80.0);
@@ -794,24 +778,24 @@ fn render(s:&mut GpuState) {
         let u = GbufUniforms { view_proj: vp.to_cols_array_2d(), model: p.model.to_cols_array_2d(), normal0:[nm.x_axis.x,nm.x_axis.y,nm.x_axis.z,0.0], normal1:[nm.y_axis.x,nm.y_axis.y,nm.y_axis.z,0.0], normal2:[nm.z_axis.x,nm.z_axis.y,nm.z_axis.z,0.0], mat_params:[p.base_color[0],p.base_color[1],p.base_color[2],p.metallic], mat_params2:[p.roughness,p.emissive[0]*(1.0-day*0.8),p.emissive[1]*(1.0-day*0.8),p.emissive[2]*(1.0-day*0.8)] };
         s.queue.write_buffer(&p.gbuf_ub, 0, bytemuck::bytes_of(&u));
     }
-    let lu = LightUniforms { inv_view_proj: inv_vp.to_cols_array_2d(), shadow_vp: shadow_vp.to_cols_array_2d(), camera_pos:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], sun_dir:[sun_dir.x,sun_dir.y,sun_dir.z,0.0], sun_color:sun_col, ambient:amb, l0p:[0.9,1.65,2.35,0.0], l0c:[1.0,0.72,0.40,1.6*(1.0-day*0.7)], l1p:[1.6,2.3,1.9,0.0], l1c:[1.0,0.84,0.58,1.4*(1.0-day*0.7)], l2p:[-3.7,0.85,1.9,0.0], l2c:[1.0,0.74,0.45,1.2*(1.0-day*0.7)], screen:[s.config.width as f32, s.config.height as f32, 0.1, 200.0], shadow_params:[if s.settings.shadows_enabled {1.0} else {0.0}, 0.002, 1.0, 0.0] };
+    let lu = LightUniforms { inv_view_proj: inv_vp.to_cols_array_2d(), shadow_vp: shadow_vp.to_cols_array_2d(), camera_pos:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], sun_dir:[sun_dir.x,sun_dir.y,sun_dir.z,0.0], sun_color:sun_col, ambient:amb, l0p:[0.9,1.65,2.35,0.0], l0c:[1.0,0.72,0.40,1.6*(1.0-day*0.7)], l1p:[1.6,2.3,1.9,0.0], l1c:[1.0,0.84,0.58,1.4*(1.0-day*0.7)], l2p:[-3.7,0.85,1.9,0.0], l2c:[1.0,0.74,0.45,1.2*(1.0-day*0.7)], screen:[s.config.width as f32, s.config.height as f32, 0.1, 200.0], shadow_params:[if s.cfg.shadows_enabled {1.0} else {0.0}, 0.002, 1.0, 0.0] };
     s.queue.write_buffer(&s.light_ub, 0, bytemuck::bytes_of(&lu));
-    let ssru = SsrUniforms { inv_vp: inv_vp.to_cols_array_2d(), vp: vp.to_cols_array_2d(), cam:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], screen:[s.config.width as f32, s.config.height as f32, s.settings.ssr_max_dist, if s.settings.ssr_enabled { s.settings.ssr_strength } else { 0.0 }] };
+    let ssru = SsrUniforms { inv_vp: inv_vp.to_cols_array_2d(), vp: vp.to_cols_array_2d(), cam:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], screen:[s.config.width as f32, s.config.height as f32, s.cfg.ssr_max_dist, if s.cfg.ssr_enabled { s.cfg.ssr_strength } else { 0.0 }] };
     s.queue.write_buffer(&s.ssr_ub, 0, bytemuck::bytes_of(&ssru));
-    let ssao_u = SsaoUniforms { inv_proj: proj.inverse().to_cols_array_2d(), proj: proj.to_cols_array_2d(), params:[s.settings.ssao_radius, if s.settings.ssao_enabled {s.settings.ssao_strength} else {0.0}, s.config.width as f32, s.config.height as f32] };
+    let ssao_u = SsaoUniforms { inv_proj: proj.inverse().to_cols_array_2d(), proj: proj.to_cols_array_2d(), params:[s.cfg.ssao_radius, if s.cfg.ssao_enabled {s.cfg.ssao_strength} else {0.0}, s.config.width as f32, s.config.height as f32] };
     s.queue.write_buffer(&s.ssao_ub, 0, bytemuck::bytes_of(&ssao_u));
-    let bloom_u = BloomUniforms { params:[s.settings.bloom_threshold, s.settings.bloom_strength, 1.0/(s.config.width.max(1)/2) as f32, 0.0] };
+    let bloom_u = BloomUniforms { params:[s.cfg.bloom_threshold, s.cfg.bloom_strength, 1.0/(s.config.width.max(1)/2) as f32, 0.0] };
     s.queue.write_buffer(&s.bloom_ub, 0, bytemuck::bytes_of(&bloom_u));
-    let taa_u = TaaUniforms { inv_vp: inv_vp.to_cols_array_2d(), prev_vp: s.prev_vp.to_cols_array_2d(), params:[s.config.width as f32, s.config.height as f32, s.frame_index as f32, if s.frame_index==0 {1.0} else {0.0}], params2:[if s.settings.aa_mode==AaMode::Taa {0.08} else {1.0}, jitter[0], jitter[1], 0.0] };
+    let taa_u = TaaUniforms { inv_vp: inv_vp.to_cols_array_2d(), prev_vp: s.prev_vp.to_cols_array_2d(), params:[s.config.width as f32, s.config.height as f32, s.frame_index as f32, if s.frame_index==0 {1.0} else {0.0}], params2:[if s.cfg.taa {0.08} else {1.0}, jitter[0], jitter[1], 0.0] };
     s.queue.write_buffer(&s.taa_ub, 0, bytemuck::bytes_of(&taa_u));
     let fxaa_u = FxaaUniforms { params:[s.config.width as f32, s.config.height as f32, 0.0, 0.0] };
     s.queue.write_buffer(&s.fxaa_ub, 0, bytemuck::bytes_of(&fxaa_u));
-    let post_u = PostUniforms { params:[s.settings.exposure, s.settings.vignette, s.settings.chromatic_aberration, s.settings.film_grain], params2:[s.settings.saturation, s.settings.contrast, s.frames as f32 * 0.01, if s.settings.ssr_enabled {1.0} else {0.0}] };
+    let post_u = PostUniforms { params:[s.cfg.exposure, s.cfg.vignette, s.cfg.chromatic_aberration, s.cfg.film_grain], params2:[s.cfg.saturation, s.cfg.contrast, s.frames as f32 * 0.01, if s.cfg.ssr_enabled {1.0} else {0.0}] };
     s.queue.write_buffer(&s.composite_ub, 0, bytemuck::bytes_of(&post_u));
 
     let mut enc = s.device.create_command_encoder(&Default::default());
     // Shadow pass
-    if s.settings.shadows_enabled {
+    if s.cfg.shadows_enabled {
         for (i,p) in s.primitives.iter().enumerate() {
             let su = ShadowUniforms { vp: shadow_vp.to_cols_array_2d(), model: p.model.to_cols_array_2d() };
             s.queue.write_buffer(&s.shadow_ub, 0, bytemuck::bytes_of(&su));
@@ -838,7 +822,7 @@ fn render(s:&mut GpuState) {
     // SSAO
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("ssao"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.ssao_tex,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::WHITE),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
-        if s.settings.ssao_enabled { pass.set_pipeline(&s.ssao_pipeline); pass.set_bind_group(0,&s.ssao_bg,&[]); pass.draw(0..3,0..1); }
+        if s.cfg.ssao_enabled { pass.set_pipeline(&s.ssao_pipeline); pass.set_bind_group(0,&s.ssao_bg,&[]); pass.draw(0..3,0..1); }
     }
     // Lighting -> HDR
     {
@@ -848,27 +832,27 @@ fn render(s:&mut GpuState) {
     // SSR
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("ssr"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.ssr,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
-        if s.settings.ssr_enabled { pass.set_pipeline(&s.ssr_pipeline); pass.set_bind_group(0,&s.ssr_bg,&[]); pass.draw(0..3,0..1); }
+        if s.cfg.ssr_enabled { pass.set_pipeline(&s.ssr_pipeline); pass.set_bind_group(0,&s.ssr_bg,&[]); pass.draw(0..3,0..1); }
     }
     // TAA
     let taa_out_is_a = !s.taa_history;
     let (taa_bg, taa_out_tex) = if taa_out_is_a { (&s.taa_bg_a, &s.taa_a) } else { (&s.taa_bg_b, &s.taa_b) };
-    let post_hdr: &wgpu::TextureView = if s.settings.aa_mode==AaMode::Taa {
+    let post_hdr: &wgpu::TextureView = if s.cfg.taa {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("taa"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:taa_out_tex,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
         pass.set_pipeline(&s.taa_pipeline); pass.set_bind_group(0,taa_bg,&[]); pass.draw(0..3,0..1);
         taa_out_tex
     } else { &s.hdr };
     // Bloom
-    if s.settings.bloom_enabled {
-        let bloom_u2 = BloomUniforms { params:[s.settings.bloom_threshold, s.settings.bloom_strength, 1.0/(s.config.width.max(1)/2) as f32, 0.0] };
+    if s.cfg.bloom_enabled {
+        let bloom_u2 = BloomUniforms { params:[s.cfg.bloom_threshold, s.cfg.bloom_strength, 1.0/(s.config.width.max(1)/2) as f32, 0.0] };
         s.queue.write_buffer(&s.bloom_ub, 0, bytemuck::bytes_of(&bloom_u2));
         let bloom_t_bg = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.bloom_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.bloom_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(post_hdr)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
         { let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("bloom_t"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.bloom_a,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None}); pass.set_pipeline(&s.bloom_threshold_pipeline); pass.set_bind_group(0,&bloom_t_bg,&[]); pass.draw(0..3,0..1); }
-        let bloom_u_h = BloomUniforms { params:[s.settings.bloom_threshold, s.settings.bloom_strength, 1.0/(s.config.width.max(1)/2) as f32, 0.0] };
+        let bloom_u_h = BloomUniforms { params:[s.cfg.bloom_threshold, s.cfg.bloom_strength, 1.0/(s.config.width.max(1)/2) as f32, 0.0] };
         s.queue.write_buffer(&s.bloom_ub, 0, bytemuck::bytes_of(&bloom_u_h));
         let bloom_h_bg = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.bloom_blur_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.bloom_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.bloom_a)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
         { let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("bloom_h"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.bloom_b,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None}); pass.set_pipeline(&s.bloom_blur_pipeline); pass.set_bind_group(0,&bloom_h_bg,&[]); pass.draw(0..3,0..1); }
-        let bloom_u_v = BloomUniforms { params:[s.settings.bloom_threshold, s.settings.bloom_strength, 0.0, 1.0/(s.config.height.max(1)/2) as f32] };
+        let bloom_u_v = BloomUniforms { params:[s.cfg.bloom_threshold, s.cfg.bloom_strength, 0.0, 1.0/(s.config.height.max(1)/2) as f32] };
         s.queue.write_buffer(&s.bloom_ub, 0, bytemuck::bytes_of(&bloom_u_v));
         let bloom_v_bg = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.bloom_blur_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.bloom_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.bloom_b)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
         { let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("bloom_v"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.bloom_a,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None}); pass.set_pipeline(&s.bloom_blur_pipeline); pass.set_bind_group(0,&bloom_v_bg,&[]); pass.draw(0..3,0..1); }
@@ -888,7 +872,7 @@ fn render(s:&mut GpuState) {
         wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.nearest)},
     ]});
     // FXAA optional: render post to hdr then fxaa to swap? For simplicity apply FXAA as a separate pass on swapchain not possible; do FXAA on post_hdr into an intermediate. Simpler: skip FXAA separate pass, do post directly.
-    if s.settings.aa_mode!=AaMode::Fxaa {
+    if !s.cfg.fxaa {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("post"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&swap,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
         pass.set_pipeline(&s.composite_pipeline); pass.set_bind_group(0,&post_bg,&[]); pass.draw(0..3,0..1);
     } else {
@@ -914,67 +898,7 @@ fn render(s:&mut GpuState) {
         }
     }
 
-    // egui
-    let raw_input = s.egui_state.take_egui_input(&s.window);
-    let full_output = s.egui_ctx.run(raw_input, |ctx| {
-        let mut reset_settings = false;
-        let mut reset_camera = false;
-        egui::Window::new("FourJS Controls").default_pos([10.0,10.0]).show(ctx, |ui| {
-            ui.label(format!("FPS: {:.1}", s.fps));
-            ui.label(format!("Primitives: {}", s.primitives.len()));
-            ui.horizontal(|ui| { if ui.button("Reset settings").clicked() { reset_settings = true; } if ui.button("Reset camera").clicked() { reset_camera = true; } if ui.button("All post OFF").clicked() { s.settings.ssr_enabled=false; s.settings.ssao_enabled=false; s.settings.bloom_enabled=false; s.settings.shadows_enabled=false; s.settings.aa_mode=AaMode::Off; s.settings.vignette=0.0; s.settings.chromatic_aberration=0.0; s.settings.film_grain=0.0; s.settings.saturation=1.0; s.settings.contrast=1.0; s.prev_vp=Mat4::IDENTITY; s.frame_index=0; } });
-            ui.separator();
-            ui.label("Environment");
-            ui.add(egui::Slider::new(&mut s.settings.time_of_day, 0.0..=24.0).text("Time of day"));
-            ui.add(egui::Slider::new(&mut s.settings.sun_intensity, 0.0..=8.0).text("Sun intensity"));
-            ui.add(egui::Slider::new(&mut s.settings.ambient_intensity, 0.0..=4.0).text("Ambient"));
-            ui.add(egui::Slider::new(&mut s.settings.exposure, 0.1..=3.0).text("Exposure"));
-            ui.separator();
-            ui.label("Lighting / Shadows");
-            ui.checkbox(&mut s.settings.shadows_enabled, "Shadows (sun shadow map)");
-            ui.separator();
-            ui.label("Reflections / GI");
-            ui.checkbox(&mut s.settings.ssr_enabled, "SSR");
-            ui.add(egui::Slider::new(&mut s.settings.ssr_strength, 0.0..=2.0).text("SSR strength"));
-            ui.add(egui::Slider::new(&mut s.settings.ssr_max_dist, 1.0..=60.0).text("SSR max dist"));
-            ui.checkbox(&mut s.settings.ssao_enabled, "SSAO");
-            ui.add(egui::Slider::new(&mut s.settings.ssao_radius, 0.05..=2.0).text("SSAO radius"));
-            ui.add(egui::Slider::new(&mut s.settings.ssao_strength, 0.0..=2.0).text("SSAO strength"));
-            ui.separator();
-            ui.label("Post-processing");
-            ui.checkbox(&mut s.settings.bloom_enabled, "Bloom");
-            ui.add(egui::Slider::new(&mut s.settings.bloom_threshold, 0.0..=3.0).text("Bloom threshold"));
-            ui.add(egui::Slider::new(&mut s.settings.bloom_strength, 0.0..=2.0).text("Bloom strength"));
-            ui.add(egui::Slider::new(&mut s.settings.vignette, 0.0..=1.0).text("Vignette"));
-            ui.add(egui::Slider::new(&mut s.settings.chromatic_aberration, 0.0..=0.02).text("Chromatic aberration"));
-            ui.add(egui::Slider::new(&mut s.settings.film_grain, 0.0..=0.1).text("Film grain"));
-            ui.add(egui::Slider::new(&mut s.settings.saturation, 0.0..=2.0).text("Saturation"));
-            ui.add(egui::Slider::new(&mut s.settings.contrast, 0.5..=2.0).text("Contrast"));
-            ui.separator();
-            ui.label("Anti-aliasing");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut s.settings.aa_mode, AaMode::Off, "Off");
-                ui.selectable_value(&mut s.settings.aa_mode, AaMode::Fxaa, "FXAA");
-                ui.selectable_value(&mut s.settings.aa_mode, AaMode::Taa, "TAA");
-            });
-            ui.label("MSAA: N/A in deferred (use TAA/FXAA)");
-            ui.label("Tip: if image shakes, reduce Film grain or switch AA Off/FXAA.");
-        });
-        if reset_settings { s.settings = Settings::default(); s.prev_vp = Mat4::IDENTITY; s.frame_index = 0; }
-        if reset_camera { s.cam_target = Vec3::new(0.0,1.2,0.0); s.cam_r = 12.0; s.cam_theta = 0.8; s.cam_phi = 1.1; s.prev_vp = Mat4::IDENTITY; s.frame_index = 0; }
-    });
-    s.egui_state.handle_platform_output(&s.window, full_output.platform_output);
-    let tris = s.egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
-    for (id, delta) in &full_output.textures_delta.set { s.egui_renderer.update_texture(&s.device, &s.queue, *id, delta); }
-    let screen_desc = egui_wgpu::ScreenDescriptor { size_in_pixels: [s.config.width, s.config.height], pixels_per_point: full_output.pixels_per_point };
-    let mut enc2 = s.device.create_command_encoder(&Default::default());
-    s.egui_renderer.update_buffers(&s.device, &s.queue, &mut enc2, &tris, &screen_desc);
-    {
-        let mut pass = enc2.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("egui"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&swap,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None}).forget_lifetime();
-        s.egui_renderer.render(&mut pass, &tris, &screen_desc);
-    }
-    for id in &full_output.textures_delta.free { s.egui_renderer.free_texture(id); }
-    s.queue.submit([enc.finish(), enc2.finish()]);
+    s.queue.submit([enc.finish()]);
     frame.present();
 
     s.prev_vp = vp;
@@ -985,8 +909,8 @@ fn render(s:&mut GpuState) {
     let dt = now.duration_since(s.fps_timer).as_secs_f32();
     if dt >= 0.5 {
         s.fps = s.frames as f32 / dt; s.frames = 0; s.fps_timer = now;
-        let aa = match s.settings.aa_mode { AaMode::Off=>"Off", AaMode::Fxaa=>"FXAA", AaMode::Taa=>"TAA" };
-        s.window.set_title(&format!("FourJS House — Native Rust+wgpu | {:.1} FPS | {} prims | {}x{} | SSR:{} SSAO:{} Bloom:{} Shadow:{} AA:{}", s.fps, s.primitives.len(), s.config.width, s.config.height, if s.settings.ssr_enabled {"on"} else {"off"}, if s.settings.ssao_enabled {"on"} else {"off"}, if s.settings.bloom_enabled {"on"} else {"off"}, if s.settings.shadows_enabled {"on"} else {"off"}, aa));
+        let aa = if s.cfg.taa { "TAA" } else if s.cfg.fxaa { "FXAA" } else { "Off" };
+        s.window.set_title(&format!("FourJS House - Native Rust+wgpu | {:.1} FPS | {} prims | {}x{} | AA:{}", s.fps, s.primitives.len(), s.config.width, s.config.height, aa));
     }
 }
 
