@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>FourJS House — Native wgpu hybrid</title>
+	<link rel="icon" href="data:,">
+	<link rel="stylesheet" href="./styles.css">
+	<style>
+		#view-img { position:fixed; inset:0; width:100%; height:100%; object-fit:contain; background:#0b1224; image-rendering:auto; }
+		.badge-native { background: linear-gradient(135deg,#1b6b4a,#2a8f5f); color:#fff; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600; }
+		.small-note { font-size:11px; opacity:0.75; margin-top:6px; line-height:1.35; }
+	</style>
+</head>
+<body>
+	<img id="view-img" alt="Rendered frame">
+	<pre id="hud" class="panel hud">Connecting to native renderer…</pre>
+	<section class="panel engine" style="top:auto;bottom:12px;left:12px;max-width:340px;">
+		<div style="font-size:12px;opacity:.85"><span class="badge-native">Native Rust+wgpu</span> <span id="adapter-info" style="margin-left:6px"></span></div>
+		<div class="small-note">Frames rendered by <code>native/fourjs_wgpu.node</code> (wgpu/Vulkan/Metal/DX12). Browser receives PNG frames and sends camera controls. No browser WebGPU renderer used.</div>
+	</section>
+	<aside class="panel controls" style="right:12px;top:12px;bottom:12px;width:280px;overflow:auto;">
+		<header class="panel-header">
+			<h1 style="margin:0;font-size:18px">FourJS House</h1>
+			<div style="opacity:.7;font-size:12px">Native wgpu hybrid</div>
+		</header>
+		<fieldset>
+			<legend>CAMERA</legend>
+			<div style="display:flex;gap:6px;flex-wrap:wrap">
+				<button data-preset="exterior">Exterior</button>
+				<button data-preset="living">Living room</button>
+				<button data-preset="bedroom">Bedroom</button>
+			</div>
+			<div class="small-note">Drag orbit · Right-drag pan · Wheel zoom</div>
+		</fieldset>
+		<fieldset>
+			<legend>RESOLUTION</legend>
+			<select id="res-select">
+				<option value="640x360">640×360 (fast)</option>
+				<option value="960x540" selected>960×540 (balanced)</option>
+				<option value="1280x720">1280×720 (high)</option>
+			</select>
+		</fieldset>
+		<fieldset>
+			<legend>TIME OF DAY</legend>
+			<input id="time-slider" type="range" min="0" max="24" step="0.1" value="14" style="width:100%">
+			<div style="display:flex;justify-content:space-between;align-items:center"><span id="time-label">14:00</span><button id="play-btn">▶ Play</button></div>
+			<label style="display:block;margin-top:6px"><input id="move-lights" type="checkbox"> Move lights</label>
+		</fieldset>
+		<fieldset>
+			<legend>STATUS</legend>
+			<div id="status" class="small-note">Idle</div>
+		</fieldset>
+	</aside>
+	<script type="module" src="./native-client.js"></script>
+</body>
+</html>

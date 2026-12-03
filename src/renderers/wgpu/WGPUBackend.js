@@ -68,9 +68,57 @@ class WGPUBackend extends WebGPUBackend {
 
 	}
 
+	createLitPipeline( shader, vertexEntry = 'vs_main', fragmentEntry = 'fs_main', targetFormat = 'rgba8unorm' ) {
+
+		return this.wgpuDevice.createLitPipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createLitBindGroup( pipeline, paramsBuffer, shadowView, sampler ) {
+
+		return this.wgpuDevice.createLitBindGroup( pipeline, paramsBuffer, shadowView, sampler );
+
+	}
+
+	createShadowPipeline( shader, vertexEntry = 'vs_shadow' ) {
+
+		return this.wgpuDevice.createShadowPipeline( shader, vertexEntry );
+
+	}
+
+	createComparisonSampler() {
+
+		return this.wgpuDevice.createComparisonSampler();
+
+	}
+
 	createUniformBindGroup( pipeline, buffer ) {
 
 		return this.wgpuDevice.createUniformBindGroup( pipeline, buffer );
+
+	}
+
+	createTexturedPipeline( shader, vertexEntry = 'vs_main', fragmentEntry = 'fs_main', targetFormat = 'rgba8unorm' ) {
+
+		return this.wgpuDevice.createTexturedPipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createTexturedBindGroup( pipeline, paramsBuffer, baseColorView, texSampler, normalView, mrView, shadowView, shadowSampler ) {
+
+		return this.wgpuDevice.createTexturedBindGroup( pipeline, paramsBuffer, baseColorView, texSampler, normalView, mrView, shadowView, shadowSampler );
+
+	}
+
+	createTexturedShadowPipeline( shader, vertexEntry = 'vs_shadow' ) {
+
+		return this.wgpuDevice.createTexturedShadowPipeline( shader, vertexEntry );
+
+	}
+
+	writeTexture( texture, data ) {
+
+		return this.wgpuDevice.writeTexture( texture, data );
 
 	}
 
@@ -107,6 +155,18 @@ class WGPUBackend extends WebGPUBackend {
 	createTaaVelocityBindGroup( pipeline, currentView, historyView, depthView, velocityView, sampler, paramsBuffer ) {
 
 		return this.wgpuDevice.createTaaVelocityBindGroup( pipeline, currentView, historyView, depthView, velocityView, sampler, paramsBuffer );
+
+	}
+
+	createTaaStablePipeline( shader, vertexEntry = 'vs_fullscreen', fragmentEntry = 'fs_main', targetFormat = 'rgba8unorm' ) {
+
+		return this.wgpuDevice.createTaaStablePipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createTaaStableBindGroup( pipeline, currentView, historyView, depthView, previousDepthView, velocityView, sampler, paramsBuffer ) {
+
+		return this.wgpuDevice.createTaaStableBindGroup( pipeline, currentView, historyView, depthView, previousDepthView, velocityView, sampler, paramsBuffer );
 
 	}
 

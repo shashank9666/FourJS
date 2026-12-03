@@ -48,6 +48,12 @@
   - Cone + frustum + LOD + Hi-Z: Median `0.534 ms` (`1,873 FPS`); cull `0.097 ms` / draw `0.424 ms`; `27,850` visible (`0 / 2,460 / 25,390`), `495K` submitted triangles — **4.28x faster overall**
   - Qualification: the gain comes from workload reduction (LOD + Hi-Z cut submitted triangles ~6.4x), not from faster meshlet processing — the compute cull stage is ~`0.1 ms` in both configs. This is compute + indirect indexed draws, not hardware mesh shaders.
   - Configuration/hardware: Quadro P1000, Vulkan, `800×600`, `100K` meshlets, three LOD geometries, `64×64` R32Float Hi-Z, `20` warmup / `100` measured frames, GPU timestamp queries.
+- **V0.13 — Temporal Stability (`benchmark-v013-temporal.mjs`, `256×192` output / `0.75x` render):**
+  - Resolve pass `0.029–0.030 ms`; YCoCg variance clipping, previous-depth disocclusion and motion-dependent weighting all beat their ablations on MAE.
+  - Static jitter flicker `0.0393` (full) vs `0.0506` (no variance clipping); MAE `1.6692` vs `2.2616` (byte levels).
+- **V0.14 — Dynamic Resolution (`benchmark-v014-dynamic-resolution.mjs`, Quadro P1000):**
+  - Fixed `1.0x`: GPU median `0.79 ms`, p95 `15.15 ms`, `36.0%` of frames over budget.
+  - Dynamic: GPU median `0.76 ms`, p95 `13.66 ms`, `9.6%` over budget; scale falls `1.00 → 0.80` under heavy fill load, recovers to `1.00`, stays `1.00` during CPU-bound load.
 
 ## 4. Playable Demos & Tests
 - `test/wgpu-headless-test.mjs` — Headless triangle render & pixel readback test.
@@ -57,7 +63,10 @@
 - `test/validate-ibl.mjs` — Three IBL validation A/B tests (direct-only vs direct+IBL, metallic/dielectric roughness sweep 0→1, HDR sun/ground across exposures) plus preprocessing-provenance report. All checks pass.
 - `test/benchmark-v011-taa.mjs` — Temporal resolve benchmark: Halton jitter, depth-reprojected motion vectors, history buffer, 3×3 neighborhood clamping, disocclusion rejection, `0.75x` temporal upscaling; static and moving camera phases.
 - `test/validate-taa.mjs` — Seven-scenario TAA validation (fast objects, camera rotation, disocclusion, thin geometry, camera cuts, moving lights, 0.75x detail) with explicit per-object velocity buffers. All checks pass.
-- `test/benchmark-v012-meshlets.mjs` — Combined GPU-driven meshlet cull (normal cone + frustum + LOD + Hi-Z) with three LOD indirect draws and indirect-count readback.
+- `test/benchmark-v012-meshlets.mjs` — Combined GPU-driven meshlet cull (normal cone + frustum + LOD + Hi-Z) with three LOD indirect draws, per-stage GPU timings and indirect-count / submitted-triangle readback.
+- `test/benchmark-v013-temporal.mjs` — Temporal stability A/B ablations (variance clipping, previous-depth disocclusion, motion weighting) with resolve-pass GPU timing.
+- `test/benchmark-v014-dynamic-resolution.mjs` — GPU-timing feedback controller demo with light/heavy/recovery/CPU-bound phases; fixed vs dynamic comparison.
+- `src/renderers/wgpu/DynamicResolution.js` — Reusable EMA-smoothed resolution controller with CPU/GPU bottleneck classification, hysteresis dead zone and cooldown.
 
 ## 5. V0.10 IBL Validation Findings
 - All three requested validation checks pass:
@@ -79,3 +88,18 @@
 - JS layer: `WGPUBackend` wrappers for the velocity and temporal-velocity APIs.
 - One compute pass per frame: normal-cone backface cull → frustum sphere test → distance LOD (3 buckets) → Hi-Z occlusion test, appending survivors to 3 visible lists and incrementing 3 indirect args; three `draw_indexed_indirect` calls render three LOD geometries. No hardware mesh shaders (Quadro P1000 compatible).
 - Uniform layout gotcha recorded: `CullParams` has two `vec4`s, so the camera position needs an explicit `w` padding float before thresholds.
+- Per-stage GPU timing added (`renderLodIndirectTimedStages`): queries 0/1 = compute cull (~`0.1 ms` in both configs), 2/3 = indirect draw (`2.171 ms` → `0.424 ms`).
+
+## 8. V0.13 / V0.14 Details
+- V0.13 native: `createTaaStablePipeline`, `createTaaStableBindGroup`; binds current color, history, depth, previous depth, velocity, sampler and a padded 304-byte uniform block. World-position comparison between current depth and copied previous depth detects disocclusion; history is YCoCg variance-clipped against a 3×3 neighborhood; alpha increases with velocity magnitude.
+- V0.14: `DynamicResolutionController` smooths GPU/CPU/frame time with EMA, classifies bottleneck at a 1.2× ratio, lowers scale only when GPU-bound and over `target + 0.75 ms`, raises only below `target - 1.5 ms`, with an 8-frame cooldown.
+- Instrumentation lesson: CPU submission time must exclude the blocking readback, otherwise GPU wait is misclassified as CPU work and the controller never reacts. CPU busy phases confirm the controller holds resolution when CPU-bound.
+
+## 9. Demos
+- Convention: every demo lives in its own subfolder under `demos/`; generated outputs stay in that subfolder. See [demos/README.md](demos/README.md).
+- `demos/architectural-house/` — FourJS's first architectural rendering demo: a small fully furnished apartment (living room, kitchen/dining, bedroom) built procedurally from primitives, rendered headlessly with the native wgpu backend.
+  - 3,232 triangles, two-sided lit shader (sun + three interior lights + hemisphere ambient), 2048² sun shadow map with 3×3 PCF, ACES tone mapping, PNG output written by a dependency-free encoder.
+  - Views: `house-living.png`, `house-bedroom.png` (1024×768); ~0.55–0.77 ms GPU per view on Quadro P1000.
+  - Native additions for the demo: `createLitPipeline`, `createLitBindGroup`, `createShadowPipeline`, `createComparisonSampler`, `renderShadow`, `renderGeometryTimed`.
+- `demos/fourjs-house/` — browser demo built around a **Blender-authored GLB** (real developer workflow) with CC0 Poly Haven PBR textures (diffuse/normal/roughness at 1K, embedded in the GLB). Source scene `assets/house.blend`, export `assets/house.glb`: 203 meshes, 16 PBR materials, 18 embedded textures, exterior terrain/foliage/driveway, full interior (living, kitchen, bedroom, bath), glazed windows. Rebuild with `tools/fetch-textures.mjs` and `tools/build_house.py` (Blender 5.3 headless).
+  - Browser viewer: orbit controls, exterior/living/bedroom camera presets, day/night cycle, quality presets, live metrics overlay and an honest engine-feature status panel. Start with `tools/serve.mjs` (repo-root static server).

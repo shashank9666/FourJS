@@ -390,4 +390,4 @@ console.log( `  scene + TAA: median ${ median( movingTimes ).toFixed( 3 ) } ms` 
 
 const overhead = median( taaTimes ) - median( baselineTimes );
 console.log( `\nV0.11 summary | TAA overhead: ${ overhead.toFixed( 3 ) } ms | ${ ( 1000 / median( taaTimes ) ).toFixed( 0 ) } FPS-equivalent | render scale ${ renderScale }` );
-console.log( 'Next: variance clipping, previous-depth disocclusion test, and GPU-timing-driven dynamic resolution.' );
+console.log( 'Next (V0.15): meshlet-level material classification, GPU batching, clustered light assignment.' );

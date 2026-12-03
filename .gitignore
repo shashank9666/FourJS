@@ -25,3 +25,7 @@ test/unit/build
 
 native/target/
 native/*.node
+
+# Rust build artifacts in demos/tools
+demos/**/target/
+**/.tmp-*
