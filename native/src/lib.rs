@@ -1,4 +1,4 @@
-use napi::bindgen_prelude::*;
+﻿use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use std::sync::{Arc, Mutex};
 
@@ -2377,6 +2377,128 @@ pub struct WgpuTextureView {
 }
 
 #[napi]
+impl WgpuDevice {
+    /// GBuffer MRT pipeline: 3 color targets (RGBA16F normal+rough, RGBA8 albedo+metal, RGBA16F emissive+ao) + Depth24Plus.
+    /// Vertex: pos3, normal3, uv2 (32-byte stride). Bindings: 0=uniform, 1=baseColor, 2=sampler, 3=normal, 4=mr.
+    #[napi]
+    pub fn create_gbuffer_pipeline(&self, shader: &WgpuShaderModule, vertex_entry: String, fragment_entry: String) -> WgpuRenderPipeline {
+        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[
+            wgpu::BindGroupLayoutEntry { binding:0, visibility: wgpu::ShaderStages::VERTEX|wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset:false, min_binding_size:None }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable:true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count:None },
+            wgpu::BindGroupLayoutEntry { binding:3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable:true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable:true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+        ]});
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label:None, bind_group_layouts:&[&bgl], push_constant_ranges:&[] });
+        let attrs = [wgpu::VertexAttribute{format:wgpu::VertexFormat::Float32x3,offset:0,shader_location:0}, wgpu::VertexAttribute{format:wgpu::VertexFormat::Float32x3,offset:12,shader_location:1}, wgpu::VertexAttribute{format:wgpu::VertexFormat::Float32x2,offset:24,shader_location:2}];
+        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label:None, layout:Some(&layout),
+            vertex: wgpu::VertexState { module:&shader.module, entry_point:Some(&vertex_entry), buffers:&[wgpu::VertexBufferLayout{ array_stride:32, step_mode:wgpu::VertexStepMode::Vertex, attributes:&attrs }], compilation_options:Default::default() },
+            fragment: Some(wgpu::FragmentState { module:&shader.module, entry_point:Some(&fragment_entry), targets:&[
+                Some(wgpu::ColorTargetState{ format:wgpu::TextureFormat::Rgba16Float, blend:None, write_mask:wgpu::ColorWrites::ALL }),
+                Some(wgpu::ColorTargetState{ format:wgpu::TextureFormat::Rgba8Unorm, blend:None, write_mask:wgpu::ColorWrites::ALL }),
+                Some(wgpu::ColorTargetState{ format:wgpu::TextureFormat::Rgba16Float, blend:None, write_mask:wgpu::ColorWrites::ALL }),
+            ], compilation_options:Default::default() }),
+            primitive: wgpu::PrimitiveState { topology:wgpu::PrimitiveTopology::TriangleList, cull_mode:None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format:wgpu::TextureFormat::Depth24Plus, depth_write_enabled:true, depth_compare:wgpu::CompareFunction::Less, stencil:Default::default(), bias:Default::default() }),
+            multisample: Default::default(), multiview:None, cache:None,
+        });
+        WgpuRenderPipeline { pipeline:Arc::new(pipeline), bind_group_layout:Some(Arc::new(bgl)) }
+    }
+
+    #[napi]
+    pub fn create_gbuffer_bind_group(&self, pipeline:&WgpuRenderPipeline, params:&WgpuBuffer, base_color_view:&WgpuTextureView, tex_sampler:&WgpuSampler, normal_view:&WgpuTextureView, mr_view:&WgpuTextureView) -> Result<WgpuBindGroup> {
+        let layout = pipeline.bind_group_layout.as_ref().ok_or_else(|| Error::from_reason("Pipeline has no bind group layout"))?;
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label:None, layout, entries:&[
+            wgpu::BindGroupEntry{binding:0, resource: params.buffer.as_entire_binding()},
+            wgpu::BindGroupEntry{binding:1, resource: wgpu::BindingResource::TextureView(&base_color_view.view)},
+            wgpu::BindGroupEntry{binding:2, resource: wgpu::BindingResource::Sampler(&tex_sampler.sampler)},
+            wgpu::BindGroupEntry{binding:3, resource: wgpu::BindingResource::TextureView(&normal_view.view)},
+            wgpu::BindGroupEntry{binding:4, resource: wgpu::BindingResource::TextureView(&mr_view.view)},
+        ]});
+        Ok(WgpuBindGroup { bind_group: Arc::new(bg) })
+    }
+
+    /// Fullscreen SSR pipeline (RGBA16F output). Bindings: 0=uniform,1=gN,2=gA,3=gD(depth),4=scene,5=hiz,6=sampler
+    #[napi]
+    pub fn create_ssr_pipeline(&self, shader:&WgpuShaderModule, vertex_entry:String, fragment_entry:String) -> WgpuRenderPipeline {
+        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label:None, entries:&[
+            wgpu::BindGroupLayoutEntry { binding:0, visibility:wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer{ ty:wgpu::BufferBindingType::Uniform, has_dynamic_offset:false, min_binding_size:None }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:1, visibility:wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture{ sample_type:wgpu::TextureSampleType::Float{filterable:false}, view_dimension:wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:2, visibility:wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture{ sample_type:wgpu::TextureSampleType::Float{filterable:false}, view_dimension:wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:3, visibility:wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture{ sample_type:wgpu::TextureSampleType::Depth, view_dimension:wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:4, visibility:wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture{ sample_type:wgpu::TextureSampleType::Float{filterable:true}, view_dimension:wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:5, visibility:wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture{ sample_type:wgpu::TextureSampleType::Float{filterable:false}, view_dimension:wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:6, visibility:wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count:None },
+        ]});
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label:None, bind_group_layouts:&[&bgl], push_constant_ranges:&[] });
+        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label:None, layout:Some(&layout),
+            vertex: wgpu::VertexState { module:&shader.module, entry_point:Some(&vertex_entry), buffers:&[], compilation_options:Default::default() },
+            fragment: Some(wgpu::FragmentState { module:&shader.module, entry_point:Some(&fragment_entry), targets:&[Some(wgpu::ColorTargetState{ format:wgpu::TextureFormat::Rgba16Float, blend:Some(wgpu::BlendState::REPLACE), write_mask:wgpu::ColorWrites::ALL })], compilation_options:Default::default() }),
+            primitive: wgpu::PrimitiveState::default(), depth_stencil:None, multisample:Default::default(), multiview:None, cache:None,
+        });
+        WgpuRenderPipeline { pipeline:Arc::new(pipeline), bind_group_layout:Some(Arc::new(bgl)) }
+    }
+
+    #[napi]
+    pub fn create_ssr_bind_group(&self, pipeline:&WgpuRenderPipeline, params:&WgpuBuffer, g_normal:&WgpuTextureView, g_albedo:&WgpuTextureView, g_depth:&WgpuTextureView, scene:&WgpuTextureView, hiz:&WgpuTextureView, samp:&WgpuSampler) -> Result<WgpuBindGroup> {
+        let layout = pipeline.bind_group_layout.as_ref().ok_or_else(|| Error::from_reason("Pipeline has no bind group layout"))?;
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label:None, layout, entries:&[
+            wgpu::BindGroupEntry{binding:0, resource: params.buffer.as_entire_binding()},
+            wgpu::BindGroupEntry{binding:1, resource: wgpu::BindingResource::TextureView(&g_normal.view)},
+            wgpu::BindGroupEntry{binding:2, resource: wgpu::BindingResource::TextureView(&g_albedo.view)},
+            wgpu::BindGroupEntry{binding:3, resource: wgpu::BindingResource::TextureView(&g_depth.view)},
+            wgpu::BindGroupEntry{binding:4, resource: wgpu::BindingResource::TextureView(&scene.view)},
+            wgpu::BindGroupEntry{binding:5, resource: wgpu::BindingResource::TextureView(&hiz.view)},
+            wgpu::BindGroupEntry{binding:6, resource: wgpu::BindingResource::Sampler(&samp.sampler)},
+        ]});
+        Ok(WgpuBindGroup { bind_group: Arc::new(bg) })
+    }
+
+    #[napi]
+    pub fn create_hiz_compute_pipeline(&self, shader:&WgpuShaderModule, entry:String) -> WgpuComputePipeline {
+        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label:None, entries:&[
+            wgpu::BindGroupLayoutEntry { binding:0, visibility:wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Texture{ sample_type:wgpu::TextureSampleType::Float{filterable:false}, view_dimension:wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:1, visibility:wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::StorageTexture{ access:wgpu::StorageTextureAccess::WriteOnly, format:wgpu::TextureFormat::R32Float, view_dimension:wgpu::TextureViewDimension::D2 }, count:None },
+        ]});
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label:None, bind_group_layouts:&[&bgl], push_constant_ranges:&[] });
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label:None, layout:Some(&layout), module:&shader.module, entry_point:Some(&entry), compilation_options:Default::default(), cache:None });
+        WgpuComputePipeline { pipeline:Arc::new(pipeline), bind_group_layout:Arc::new(bgl) }
+    }
+
+    #[napi]
+    pub fn create_hiz_bind_group(&self, pipeline:&WgpuComputePipeline, src:&WgpuTextureView, dst:&WgpuTextureView) -> WgpuBindGroup {
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label:None, layout:&pipeline.bind_group_layout, entries:&[
+            wgpu::BindGroupEntry{binding:0, resource: wgpu::BindingResource::TextureView(&src.view)},
+            wgpu::BindGroupEntry{binding:1, resource: wgpu::BindingResource::TextureView(&dst.view)},
+        ]});
+        WgpuBindGroup { bind_group: Arc::new(bg) }
+    }
+
+    #[napi]
+    pub fn create_depth_to_hiz_pipeline(&self, shader:&WgpuShaderModule, entry:String) -> WgpuComputePipeline {
+        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label:None, entries:&[
+            wgpu::BindGroupLayoutEntry { binding:0, visibility:wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Texture{ sample_type:wgpu::TextureSampleType::Depth, view_dimension:wgpu::TextureViewDimension::D2, multisampled:false }, count:None },
+            wgpu::BindGroupLayoutEntry { binding:1, visibility:wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::StorageTexture{ access:wgpu::StorageTextureAccess::WriteOnly, format:wgpu::TextureFormat::R32Float, view_dimension:wgpu::TextureViewDimension::D2 }, count:None },
+        ]});
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label:None, bind_group_layouts:&[&bgl], push_constant_ranges:&[] });
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label:None, layout:Some(&layout), module:&shader.module, entry_point:Some(&entry), compilation_options:Default::default(), cache:None });
+        WgpuComputePipeline { pipeline:Arc::new(pipeline), bind_group_layout:Arc::new(bgl) }
+    }
+
+    #[napi]
+    pub fn create_depth_to_hiz_bind_group(&self, pipeline:&WgpuComputePipeline, depth:&WgpuTextureView, dst:&WgpuTextureView) -> WgpuBindGroup {
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label:None, layout:&pipeline.bind_group_layout, entries:&[
+            wgpu::BindGroupEntry{binding:0, resource: wgpu::BindingResource::TextureView(&depth.view)},
+            wgpu::BindGroupEntry{binding:1, resource: wgpu::BindingResource::TextureView(&dst.view)},
+        ]});
+        WgpuBindGroup { bind_group: Arc::new(bg) }
+    }
+}
+
+
+#[napi]
 pub struct WgpuShaderModule {
     module: Arc<wgpu::ShaderModule>,
 }
@@ -2396,6 +2518,8 @@ pub struct WgpuBindGroup {
 pub struct WgpuSampler {
     sampler: Arc<wgpu::Sampler>,
 }
+
+
 
 #[napi]
 pub struct WgpuComputePipeline {
@@ -3083,9 +3207,22 @@ impl WgpuCommandEncoder {
             cmd: Arc::new(Mutex::new(Some(encoder.finish()))),
         })
     }
+
+    #[napi]
+    pub fn dispatch_compute(&self, pipeline: &WgpuComputePipeline, bind_group: &WgpuBindGroup, x: u32, y: u32, z: u32) -> Result<()> {
+        let mut guard = self.encoder.lock().unwrap();
+        let encoder = guard.as_mut().ok_or_else(|| Error::from_reason("CommandEncoder already finished"))?;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
+        pass.set_pipeline(&pipeline.pipeline);
+        pass.set_bind_group(0, bind_group.bind_group.as_ref(), &[]);
+        pass.dispatch_workgroups(x, y, z);
+        Ok(())
+    }
+
 }
 
 #[napi]
 pub struct WgpuCommandBuffer {
     cmd: Arc<Mutex<Option<wgpu::CommandBuffer>>>,
 }
+

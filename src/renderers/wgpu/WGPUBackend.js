@@ -188,6 +188,56 @@ class WGPUBackend extends WebGPUBackend {
 
 	}
 
+	// --- GBuffer / Lumen-style primitives ---
+
+	createGBufferPipeline( shader, vertexEntry = 'vs', fragmentEntry = 'fs' ) {
+
+		return this.wgpuDevice.createGbufferPipeline( shader, vertexEntry, fragmentEntry );
+
+	}
+
+	createGBufferBindGroup( pipeline, params, baseColorView, texSampler, normalView, mrView ) {
+
+		return this.wgpuDevice.createGbufferBindGroup( pipeline, params, baseColorView, texSampler, normalView, mrView );
+
+	}
+
+	createSSRPipeline( shader, vertexEntry = 'vs', fragmentEntry = 'fs' ) {
+
+		return this.wgpuDevice.createSsrPipeline( shader, vertexEntry, fragmentEntry );
+
+	}
+
+	createSSRBindGroup( pipeline, params, gNormal, gAlbedo, gDepth, scene, hiz, samp ) {
+
+		return this.wgpuDevice.createSsrBindGroup( pipeline, params, gNormal, gAlbedo, gDepth, scene, hiz, samp );
+
+	}
+
+	createHiZComputePipeline( shader, entry = 'main' ) {
+
+		return this.wgpuDevice.createHizComputePipeline( shader, entry );
+
+	}
+
+	createHiZBindGroup( pipeline, src, dst ) {
+
+		return this.wgpuDevice.createHizBindGroup( pipeline, src, dst );
+
+	}
+
+	createDepthToHiZPipeline( shader, entry = 'main' ) {
+
+		return this.wgpuDevice.createDepthToHizPipeline( shader, entry );
+
+	}
+
+	createDepthToHiZBindGroup( pipeline, depth, dst ) {
+
+		return this.wgpuDevice.createDepthToHizBindGroup( pipeline, depth, dst );
+
+	}
+
 	_loadNativeAddon() {
 
 		try {
