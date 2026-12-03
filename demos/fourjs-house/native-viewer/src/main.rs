@@ -120,8 +120,8 @@ fn perturbNormal(N:vec3<f32>, wp:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
   let bc=textureSample(bcTex,samp,i.uv); let mr=textureSample(mrTex,samp,i.uv);
   if(bc.a < 0.08){ discard; }
   var albedo=bc.rgb*u.mat.rgb; var metallic=clamp(u.mat.a*mr.b,0.0,1.0); var rough=clamp(u.mat2.x*mr.g,0.04,1.0);
-  // glass/transmission heuristic: low-alpha blend or very smooth bright non-metal
-  let isGlass = bc.a < 0.85 || (metallic < 0.1 && rough < 0.08 && max(albedo.r,max(albedo.g,albedo.b)) > 0.7);
+  // Do not treat smooth opaque furniture as glass. Only alpha/transmission can use this heuristic.
+  let isGlass = bc.a < 0.85;
   if(isGlass){ rough = min(rough, 0.05); metallic = 0.0; albedo = mix(albedo, vec3<f32>(0.9,0.95,1.0), 0.35); }
   let cN=i.curClip.xy/i.curClip.w; let pN=i.prevClip.xy/max(i.prevClip.w,0.0001);
   let vel=(cN-pN)*0.5;
