@@ -45,7 +45,7 @@ struct GBuffer {
 struct HiZ { texture: wgpu::Texture, views: Vec<wgpu::TextureView>, mips: u32 }
 
 struct Cinematic { ssr_enabled: bool, ssr_strength: f32, ssr_max_dist: f32, ssao_enabled: bool, ssao_radius: f32, ssao_strength: f32, bloom_enabled: bool, bloom_threshold: f32, bloom_strength: f32, shadows_enabled: bool, taa: bool, fxaa: bool, exposure: f32, sun_intensity: f32, ambient_intensity: f32, time_of_day: f32, vignette: f32, chromatic_aberration: f32, film_grain: f32, saturation: f32, contrast: f32 }
-impl Cinematic { fn default()->Self{ Self{ ssr_enabled:true, ssr_strength:0.7, ssr_max_dist:35.0, ssao_enabled:true, ssao_radius:0.5, ssao_strength:1.6, bloom_enabled:true, bloom_threshold:1.2, bloom_strength:0.05, shadows_enabled:true, taa:false, fxaa:true, exposure:0.58, sun_intensity:2.8, ambient_intensity:0.35, time_of_day:16.5, vignette:0.10, chromatic_aberration:0.0, film_grain:0.0, saturation:1.08, contrast:1.10 } } }
+impl Cinematic { fn default()->Self{ Self{ ssr_enabled:true, ssr_strength:0.5, ssr_max_dist:30.0, ssao_enabled:true, ssao_radius:0.4, ssao_strength:1.0, bloom_enabled:false, bloom_threshold:1.2, bloom_strength:0.0, shadows_enabled:true, taa:false, fxaa:true, exposure:0.95, sun_intensity:2.4, ambient_intensity:1.0, time_of_day:15.5, vignette:0.05, chromatic_aberration:0.0, film_grain:0.0, saturation:1.02, contrast:1.04 } } }
 
 struct GpuState {
     window: Arc<Window>, surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
@@ -162,7 +162,7 @@ fn shadowFactor(world:vec3<f32>, N:vec3<f32>, L:vec3<f32>)->f32{
   let world=worldFromDepth(i.uv, depth);
   let V=normalize(u.cam.xyz-world); let Ls=normalize(u.sunDir.xyz);
   let sh=shadowFactor(world,N,Ls);
-  var color=albedo*u.amb.rgb*(0.25+0.35*max(N.y,0.0)+0.10*max(-N.y,0.0));
+  var color=albedo*u.amb.rgb*(0.45+0.45*max(N.y,0.0)+0.15*max(-N.y,0.0));
   color+=pbr(N,V,Ls,u.sunCol.rgb*u.sunCol.a*sh,albedo,met,rough);
   let l0=u.l0p.xyz-world; let d0=length(l0); color+=pbr(N,V,l0/max(d0,0.001),u.l0c.rgb*u.l0c.a/(1.0+0.35*d0*d0),albedo,met,rough);
   let l1=u.l1p.xyz-world; let d1=length(l1); color+=pbr(N,V,l1/max(d1,0.001),u.l1c.rgb*u.l1c.a/(1.0+0.35*d1*d1),albedo,met,rough);
@@ -812,7 +812,7 @@ fn render(s:&mut GpuState) {
     let sun_dir = Vec3::new(sun_angle.cos()*0.6, sun_angle.sin().max(0.05), 0.4).normalize();
     let day = (sun_dir.y * 1.5 + 0.2).clamp(0.0,1.0);
     let sun_col = [1.0, 0.95*day+0.75*(1.0-day), 0.88*day+0.60*(1.0-day), 2.4*day * s.cfg.sun_intensity];
-    let amb = [0.55+0.15*day, 0.58+0.12*day, 0.72+0.08*day, (0.18+0.12*day) * s.cfg.ambient_intensity];
+    let amb = [0.55+0.20*day, 0.58+0.18*day, 0.72+0.10*day, (0.35+0.20*day) * s.cfg.ambient_intensity];
     let shadow_vp = if s.cfg.shadows_enabled {
         let sun_pos = s.cam_target + sun_dir * 30.0;
         let sun_view = Mat4::look_at_rh(sun_pos, s.cam_target, Vec3::Y);
@@ -825,7 +825,7 @@ fn render(s:&mut GpuState) {
         let u = GbufUniforms { view_proj: vp.to_cols_array_2d(), model: p.model.to_cols_array_2d(), normal0:[nm.x_axis.x,nm.x_axis.y,nm.x_axis.z,0.0], normal1:[nm.y_axis.x,nm.y_axis.y,nm.y_axis.z,0.0], normal2:[nm.z_axis.x,nm.z_axis.y,nm.z_axis.z,0.0], mat_params:[p.base_color[0],p.base_color[1],p.base_color[2],p.metallic], mat_params2:[p.roughness,p.emissive[0]*(1.0-day*0.8),p.emissive[1]*(1.0-day*0.8),p.emissive[2]*(1.0-day*0.8)] };
         s.queue.write_buffer(&p.gbuf_ub, 0, bytemuck::bytes_of(&u));
     }
-    let lu = LightUniforms { inv_view_proj: inv_vp.to_cols_array_2d(), shadow_vp: shadow_vp.to_cols_array_2d(), camera_pos:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], sun_dir:[sun_dir.x,sun_dir.y,sun_dir.z,0.0], sun_color:sun_col, ambient:amb, l0p:[0.9,1.65,2.35,0.0], l0c:[1.0,0.72,0.40,0.35*(1.0-day*0.4)], l1p:[1.6,2.3,1.9,0.0], l1c:[1.0,0.84,0.58,0.30*(1.0-day*0.4)], l2p:[-3.7,0.85,1.9,0.0], l2c:[1.0,0.74,0.45,0.25*(1.0-day*0.4)], screen:[s.config.width as f32, s.config.height as f32, 0.1, 200.0], shadow_params:[if s.cfg.shadows_enabled {1.0} else {0.0}, 0.002, 1.0, 0.0] };
+    let lu = LightUniforms { inv_view_proj: inv_vp.to_cols_array_2d(), shadow_vp: shadow_vp.to_cols_array_2d(), camera_pos:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], sun_dir:[sun_dir.x,sun_dir.y,sun_dir.z,0.0], sun_color:sun_col, ambient:amb, l0p:[0.9,1.65,2.35,0.0], l0c:[1.0,0.72,0.40,0.9*(1.0-day*0.5)], l1p:[1.6,2.3,1.9,0.0], l1c:[1.0,0.84,0.58,0.8*(1.0-day*0.5)], l2p:[-3.7,0.85,1.9,0.0], l2c:[1.0,0.74,0.45,0.7*(1.0-day*0.5)], screen:[s.config.width as f32, s.config.height as f32, 0.1, 200.0], shadow_params:[if s.cfg.shadows_enabled {1.0} else {0.0}, 0.002, 1.0, 0.0] };
     s.queue.write_buffer(&s.light_ub, 0, bytemuck::bytes_of(&lu));
     let ssru = SsrUniforms { inv_vp: inv_vp.to_cols_array_2d(), vp: vp.to_cols_array_2d(), cam:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], screen:[s.config.width as f32, s.config.height as f32, s.cfg.ssr_max_dist, if s.cfg.ssr_enabled { s.cfg.ssr_strength } else { 0.0 }] };
     s.queue.write_buffer(&s.ssr_ub, 0, bytemuck::bytes_of(&ssru));
