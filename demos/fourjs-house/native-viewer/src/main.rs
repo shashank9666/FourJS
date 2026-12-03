@@ -405,7 +405,7 @@ fn worldFromDepth(uv:vec2<f32>, d:f32)->vec3<f32>{ let ndc=vec4<f32>(uv.x*2.0-1.
   if(d>=1.0){ return vec4<f32>(curCol,1.0); }
   let world=worldFromDepth(i.uv,d);
   let prev=u.prevVP*vec4<f32>(world,1.0); let pn=prev.xyz/prev.w; let prevUv=vec2<f32>(pn.x*0.5+0.5,0.5-pn.y*0.5);
-  var histCol=textureSampleLevel(hist,prevUv,0.0).rgb;
+  var histCol=textureSampleLevel(hist,samp,prevUv,0.0).rgb;
   var mn=curCol; var mx=curCol;
   for(var y=-1;y<=1;y=y+1){ for(var x=-1;x<=1;x=x+1){ let s=textureLoad(cur,clamp(c+vec2<i32>(x,y),vec2<i32>(0),dim-1),0).rgb; mn=min(mn,s); mx=max(mx,s);} }
   histCol=clamp(histCol,mn,mx);
