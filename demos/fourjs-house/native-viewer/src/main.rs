@@ -45,7 +45,7 @@ struct GBuffer {
 struct HiZ { texture: wgpu::Texture, views: Vec<wgpu::TextureView>, mips: u32 }
 
 struct Cinematic { ssr_enabled: bool, ssr_strength: f32, ssr_max_dist: f32, ssao_enabled: bool, ssao_radius: f32, ssao_strength: f32, bloom_enabled: bool, bloom_threshold: f32, bloom_strength: f32, shadows_enabled: bool, taa: bool, fxaa: bool, exposure: f32, sun_intensity: f32, ambient_intensity: f32, time_of_day: f32, vignette: f32, chromatic_aberration: f32, film_grain: f32, saturation: f32, contrast: f32 }
-impl Cinematic { fn default()->Self{ Self{ ssr_enabled:false, ssr_strength:0.0, ssr_max_dist:25.0, ssao_enabled:false, ssao_radius:0.45, ssao_strength:0.0, bloom_enabled:false, bloom_threshold:1.1, bloom_strength:0.0, shadows_enabled:true, taa:true, fxaa:false, exposure:1.08, sun_intensity:3.4, ambient_intensity:0.95, time_of_day:15.0, vignette:0.0, chromatic_aberration:0.0, film_grain:0.0, saturation:1.02, contrast:1.03 } } }
+impl Cinematic { fn default()->Self{ Self{ ssr_enabled:false, ssr_strength:0.0, ssr_max_dist:25.0, ssao_enabled:false, ssao_radius:0.45, ssao_strength:0.0, bloom_enabled:false, bloom_threshold:1.1, bloom_strength:0.0, shadows_enabled:true, taa:false, fxaa:true, exposure:1.08, sun_intensity:3.4, ambient_intensity:0.95, time_of_day:15.0, vignette:0.0, chromatic_aberration:0.0, film_grain:0.0, saturation:1.02, contrast:1.03 } } }
 
 struct GpuState {
     window: Arc<Window>, surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
