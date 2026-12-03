@@ -32,6 +32,7 @@ struct SsrUniforms { inv_vp:[[f32;4];4], vp:[[f32;4];4], cam:[f32;4], screen:[f3
 struct Primitive {
     vb: wgpu::Buffer, ib: wgpu::Buffer, index_count: u32,
     model: Mat4, base_color:[f32;4], metallic:f32, roughness:f32, emissive:[f32;3],
+    alpha_mode: u32, // 0=opaque,1=mask,2=blend
     gbuf_bg: wgpu::BindGroup, gbuf_ub: wgpu::Buffer,
     shadow_bg: wgpu::BindGroup, shadow_ub: wgpu::Buffer,
 }
@@ -108,13 +109,17 @@ fn perturbNormal(N:vec3<f32>, wp:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
   var N=normalize(i.normal); if(!front){N=-N;}
   N = perturbNormal(N, i.wp, i.uv);
   let bc=textureSample(bcTex,samp,i.uv); let mr=textureSample(mrTex,samp,i.uv);
-  let albedo=bc.rgb*u.mat.rgb; let metallic=clamp(u.mat.a*mr.b,0.0,1.0); let rough=clamp(u.mat2.x*mr.g,0.04,1.0);
+  if(bc.a < 0.08){ discard; }
+  var albedo=bc.rgb*u.mat.rgb; var metallic=clamp(u.mat.a*mr.b,0.0,1.0); var rough=clamp(u.mat2.x*mr.g,0.04,1.0);
+  // glass/transmission heuristic: low-alpha blend or very smooth bright non-metal
+  let isGlass = bc.a < 0.85 || (metallic < 0.1 && rough < 0.08 && max(albedo.r,max(albedo.g,albedo.b)) > 0.7);
+  if(isGlass){ rough = min(rough, 0.05); metallic = 0.0; albedo = mix(albedo, vec3<f32>(0.9,0.95,1.0), 0.35); }
   var o:GOut; o.n=vec4<f32>(N*0.5+0.5, rough); o.a=vec4<f32>(albedo, metallic); o.e=vec4<f32>(u.mat2.yzw, 1.0); return o;
 }
 "# }
 
 fn light_shader() -> &'static str { r#"
-struct U { invVP:mat4x4<f32>, shadowVP:mat4x4<f32>, cam:vec4<f32>, sunDir:vec4<f32>, sunCol:vec4<f32>, amb:vec4<f32>, l0p:vec4<f32>,l0c:vec4<f32>,l1p:vec4<f32>,l1c:vec4<f32>,l2p:vec4<f32>,l2c:vec4<f32>, screen:vec4<f32>, shadowParams:vec4<f32> };
+struct U { invVP:mat4x4<f32>, shadowVP:mat4x4<f32>, viewProj:mat4x4<f32>, cam:vec4<f32>, sunDir:vec4<f32>, sunCol:vec4<f32>, amb:vec4<f32>, l0p:vec4<f32>,l0c:vec4<f32>,l1p:vec4<f32>,l1c:vec4<f32>,l2p:vec4<f32>,l2c:vec4<f32>, screen:vec4<f32>, shadowParams:vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var gN: texture_2d<f32>;
 @group(0) @binding(2) var gA: texture_2d<f32>;
@@ -129,6 +134,22 @@ fn D_GGX(N:vec3<f32>,H:vec3<f32>,r:f32)->f32{ let a=r*r; let a2=a*a; let NdotH=m
 fn G_S(NdotV:f32,r:f32)->f32{ let k=(r+1.0)*(r+1.0)/8.0; return NdotV/(NdotV*(1.0-k)+k); }
 fn G_Sm(N:vec3<f32>,V:vec3<f32>,L:vec3<f32>,r:f32)->f32{ return G_S(max(dot(N,V),0.0),r)*G_S(max(dot(N,L),0.0),r); }
 fn F_S(c:f32,F0:vec3<f32>)->vec3<f32>{ return F0+(1.0-F0)*pow(clamp(1.0-c,0.0,1.0),5.0); }
+fn envBRDFApprox(F0:vec3<f32>, roughness:f32, NdotV:f32)->vec3<f32>{
+  let c0=vec4<f32>(-1.0,-0.0275,-0.572,0.022);
+  let c1=vec4<f32>(1.0,0.0425,1.04,-0.04);
+  let r=roughness*c0+c1;
+  let a004=min(r.x*r.x,exp2(-9.28*NdotV))*r.x+r.y;
+  let AB=vec2<f32>(-1.04,1.04)*a004+r.zw;
+  return F0*AB.x+AB.y;
+}
+fn skyColor(rd:vec3<f32>, sunD:vec3<f32>)->vec3<f32>{
+  let t = clamp(rd.y*0.5+0.5, 0.0, 1.0);
+  let sky = mix(vec3<f32>(0.72,0.78,0.86), vec3<f32>(0.28,0.48,0.82), pow(t,0.65));
+  let sun = pow(max(dot(rd,sunD),0.0), 180.0)*vec3<f32>(1.0,0.95,0.85)*6.0;
+  let haze = pow(max(dot(rd,sunD),0.0), 4.0)*vec3<f32>(0.9,0.7,0.5)*0.25;
+  let ground = mix(vec3<f32>(0.18,0.16,0.14), sky, clamp(rd.y*4.0+0.2,0.0,1.0));
+  return select(ground, sky + sun + haze, rd.y >= -0.05);
+}
 fn pbr(N:vec3<f32>,V:vec3<f32>,L:vec3<f32>,rad:vec3<f32>,alb:vec3<f32>,met:f32,rough:f32)->vec3<f32>{
   let H=normalize(V+L); let F0=mix(vec3<f32>(0.04),alb,met);
   let spec=(D_GGX(N,H,rough)*G_Sm(N,V,L,rough)*F_S(max(dot(H,V),0.0),F0))/(4.0*max(dot(N,V),0.001)*max(dot(N,L),0.001)+0.0001);
@@ -136,6 +157,7 @@ fn pbr(N:vec3<f32>,V:vec3<f32>,L:vec3<f32>,rad:vec3<f32>,alb:vec3<f32>,met:f32,r
   return (kD*alb/3.14159265+spec)*rad*max(dot(N,L),0.0);
 }
 fn worldFromDepth(uv:vec2<f32>, depth:f32)->vec3<f32>{ let ndc=vec4<f32>(uv.x*2.0-1.0, (1.0-uv.y)*2.0-1.0, depth, 1.0); let wp=u.invVP*ndc; return wp.xyz/wp.w; }
+fn projectToScreen(p:vec3<f32>)->vec3<f32>{ let c=u.viewProj*vec4<f32>(p,1.0); let n=c.xyz/max(c.w,0.0001); return vec3<f32>(n.x*0.5+0.5, 0.5-n.y*0.5, n.z); }
 fn shadowFactor(world:vec3<f32>, N:vec3<f32>, L:vec3<f32>)->f32{
   if(u.shadowParams.x < 0.5){ return 1.0; }
   let wp = world + N*0.02;
@@ -150,26 +172,40 @@ fn shadowFactor(world:vec3<f32>, N:vec3<f32>, L:vec3<f32>)->f32{
 @fragment fn fs(i:VSOut)->@location(0) vec4<f32> {
   let dim=vec2<i32>(textureDimensions(gD)); let c=vec2<i32>(i.uv*vec2<f32>(dim));
   let depth=textureLoad(gD,c,0);
+  let Ls=normalize(u.sunDir.xyz);
   if(depth>=1.0){
     let farW = worldFromDepth(i.uv, 1.0);
     let rd = normalize(farW - u.cam.xyz);
-    let t = clamp(rd.y*0.5+0.5, 0.0, 1.0);
-    let sky = mix(vec3<f32>(0.72,0.78,0.86), vec3<f32>(0.28,0.48,0.82), pow(t,0.65));
-    let sunD = normalize(u.sunDir.xyz);
-    let sun = pow(max(dot(rd,sunD),0.0), 180.0)*vec3<f32>(1.0,0.95,0.85)*6.0;
-    let haze = pow(max(dot(rd,sunD),0.0), 4.0)*vec3<f32>(0.9,0.7,0.5)*0.25;
-    return vec4<f32>(sky + sun + haze, 1.0);
+    return vec4<f32>(skyColor(rd, Ls), 1.0);
   }
   let nS=textureLoad(gN,c,0); let aS=textureLoad(gA,c,0); let eS=textureLoad(gE,c,0);
   let N=normalize(nS.xyz*2.0-1.0); let rough=nS.w; let albedo=aS.rgb; let met=aS.w; let emi=eS.rgb;
   let world=worldFromDepth(i.uv, depth);
-  let V=normalize(u.cam.xyz-world); let Ls=normalize(u.sunDir.xyz);
+  let V=normalize(u.cam.xyz-world);
   let sh=shadowFactor(world,N,Ls);
-  var color=albedo*u.amb.rgb*(0.45+0.45*max(N.y,0.0)+0.15*max(-N.y,0.0));
-  color+=pbr(N,V,Ls,u.sunCol.rgb*u.sunCol.a*sh,albedo,met,rough);
-  let l0=u.l0p.xyz-world; let d0=length(l0); color+=pbr(N,V,l0/max(d0,0.001),u.l0c.rgb*u.l0c.a/(1.0+0.35*d0*d0),albedo,met,rough);
-  let l1=u.l1p.xyz-world; let d1=length(l1); color+=pbr(N,V,l1/max(d1,0.001),u.l1c.rgb*u.l1c.a/(1.0+0.35*d1*d1),albedo,met,rough);
-  let l2=u.l2p.xyz-world; let d2=length(l2); color+=pbr(N,V,l2/max(d2,0.001),u.l2c.rgb*u.l2c.a/(1.0+0.35*d2*d2),albedo,met,rough);
+  let NdotV=max(dot(N,V),0.001);
+  let F0=mix(vec3<f32>(0.04),albedo,met);
+  // IBL: diffuse irradiance from sky hemisphere + specular env with BRDF LUT approx
+  let skyIrr = skyColor(N, Ls) * 0.65 + vec3<f32>(0.18,0.20,0.24) * max(-N.y,0.0)*0.2;
+  let kS_ibl = F_S(NdotV, F0);
+  let kD_ibl = (vec3<f32>(1.0)-kS_ibl)*(1.0-met);
+  let diffuseIBL = kD_ibl * albedo * skyIrr;
+  let R = reflect(-V, N);
+  let envCol = skyColor(R, Ls);
+  let specIBL = envBRDFApprox(F0, rough, NdotV) * envCol * (0.6 + 0.4*(1.0-rough));
+  var color = (diffuseIBL + specIBL) * u.amb.a * 1.8;
+  // direct sun
+  color += pbr(N,V,Ls,u.sunCol.rgb*u.sunCol.a*sh,albedo,met,rough);
+  // interior point lights with screen-space contact shadow
+  let l0=u.l0p.xyz-world; let d0=length(l0); let L0=l0/max(d0,0.001);
+  var sh0=1.0; { let steps=8; for(var k=1;k<=steps;k=k+1){ let t=f32(k)/f32(steps)*min(d0,1.5); let sp=u.invVP*vec4<f32>(0.0); let pp=world+L0*t; let pc=u.shadowVP*vec4<f32>(pp,1.0); let _unused=pc; let prj=projectToScreen(pp); if(prj.x>0.0&&prj.x<1.0&&prj.y>0.0&&prj.y<1.0){ let sd=textureLoad(gD,vec2<i32>(prj.xy*vec2<f32>(dim)),0); let sw=worldFromDepth(prj.xy,sd); if(distance(sw,pp)>0.02 && distance(sw,u.l0p.xyz)<d0-0.05 && distance(sw,world)<t){ sh0=0.2; break; } } } }
+  color+=pbr(N,V,L0,u.l0c.rgb*u.l0c.a/(1.0+0.5*d0*d0),albedo,met,rough)*sh0;
+  let l1=u.l1p.xyz-world; let d1=length(l1); let L1=l1/max(d1,0.001);
+  var sh1=1.0; { let steps=8; for(var k=1;k<=steps;k=k+1){ let t=f32(k)/f32(steps)*min(d1,1.5); let pp=world+L1*t; let prj=projectToScreen(pp); if(prj.x>0.0&&prj.x<1.0&&prj.y>0.0&&prj.y<1.0){ let sd=textureLoad(gD,vec2<i32>(prj.xy*vec2<f32>(dim)),0); let sw=worldFromDepth(prj.xy,sd); if(distance(sw,pp)>0.02 && distance(sw,u.l1p.xyz)<d1-0.05 && distance(sw,world)<t){ sh1=0.2; break; } } } }
+  color+=pbr(N,V,L1,u.l1c.rgb*u.l1c.a/(1.0+0.5*d1*d1),albedo,met,rough)*sh1;
+  let l2=u.l2p.xyz-world; let d2=length(l2); let L2=l2/max(d2,0.001);
+  var sh2=1.0; { let steps=8; for(var k=1;k<=steps;k=k+1){ let t=f32(k)/f32(steps)*min(d2,1.5); let pp=world+L2*t; let prj=projectToScreen(pp); if(prj.x>0.0&&prj.x<1.0&&prj.y>0.0&&prj.y<1.0){ let sd=textureLoad(gD,vec2<i32>(prj.xy*vec2<f32>(dim)),0); let sw=worldFromDepth(prj.xy,sd); if(distance(sw,pp)>0.02 && distance(sw,u.l2p.xyz)<d2-0.05 && distance(sw,world)<t){ sh2=0.2; break; } } } }
+  color+=pbr(N,V,L2,u.l2c.rgb*u.l2c.a/(1.0+0.5*d2*d2),albedo,met,rough)*sh2;
   color+=albedo*emi;
   return vec4<f32>(color,1.0);
 }
@@ -413,6 +449,38 @@ fn make_hiz(device:&wgpu::Device,w:u32,h:u32)->HiZ{
     HiZ{texture:tex,views,mips}
 }
 
+
+fn transparent_shader()->&'static str { r#"
+struct U { viewProj: mat4x4<f32>, model: mat4x4<f32>, n0:vec4<f32>, n1:vec4<f32>, n2:vec4<f32>, mat:vec4<f32>, mat2:vec4<f32>, cam:vec4<f32>, sunDir:vec4<f32>, sunCol:vec4<f32>, amb:vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var bcTex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var nTex: texture_2d<f32>;
+@group(0) @binding(4) var mrTex: texture_2d<f32>;
+struct VSIn { @location(0) pos:vec3<f32>, @location(1) normal:vec3<f32>, @location(2) uv:vec2<f32> };
+struct VSOut { @builtin(position) clip:vec4<f32>, @location(0) normal:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) wp:vec3<f32> };
+@vertex fn vs(v:VSIn)->VSOut { var o:VSOut; let wp=u.model*vec4<f32>(v.pos,1.0); o.clip=u.viewProj*wp; let nm=mat3x3<f32>(u.n0.xyz,u.n1.xyz,u.n2.xyz); o.normal=normalize(nm*v.normal); o.uv=v.uv; o.wp=wp.xyz; return o; }
+fn D_GGX(N:vec3<f32>,H:vec3<f32>,r:f32)->f32{ let a=r*r; let a2=a*a; let NdotH=max(dot(N,H),0.0); let d=NdotH*NdotH*(a2-1.0)+1.0; return a2/(3.14159265*d*d+0.0001); }
+fn G_S(NdotV:f32,r:f32)->f32{ let k=(r+1.0)*(r+1.0)/8.0; return NdotV/(NdotV*(1.0-k)+k); }
+fn G_Sm(N:vec3<f32>,V:vec3<f32>,L:vec3<f32>,r:f32)->f32{ return G_S(max(dot(N,V),0.0),r)*G_S(max(dot(N,L),0.0),r); }
+fn F_S(c:f32,F0:vec3<f32>)->vec3<f32>{ return F0+(1.0-F0)*pow(clamp(1.0-c,0.0,1.0),5.0); }
+@fragment fn fs(i:VSOut, @builtin(front_facing) front:bool)->@location(0) vec4<f32> {
+  var N=normalize(i.normal); if(!front){N=-N;}
+  let bc=textureSample(bcTex,samp,i.uv); let mr=textureSample(mrTex,samp,i.uv);
+  let albedo=bc.rgb*u.mat.rgb; let alpha=bc.a*u.mat2.w;
+  let metallic=clamp(u.mat.a*mr.b,0.0,1.0); let rough=clamp(u.mat2.x*mr.g,0.04,1.0);
+  let V=normalize(u.cam.xyz-i.wp); let L=normalize(u.sunDir.xyz);
+  let H=normalize(V+L); let F0=mix(vec3<f32>(0.04),albedo,metallic);
+  let spec=(D_GGX(N,H,rough)*G_Sm(N,V,L,rough)*F_S(max(dot(H,V),0.0),F0))/(4.0*max(dot(N,V),0.001)*max(dot(N,L),0.001)+0.0001);
+  let kD=(vec3<f32>(1.0)-F_S(max(dot(H,V),0.0),F0))*(1.0-metallic);
+  var col=(kD*albedo/3.14159265+spec)*u.sunCol.rgb*u.sunCol.a*max(dot(N,L),0.0);
+  col += albedo*u.amb.rgb*0.6;
+  col += albedo*u.mat2.yzw;
+  let fres=pow(1.0-max(dot(N,V),0.0),3.0);
+  let a = clamp(alpha + fres*0.15, 0.02, 0.95);
+  return vec4<f32>(col, a);
+}
+"# }
 fn build_pipelines(device:&wgpu::Device, surface_fmt:wgpu::TextureFormat) -> (wgpu::RenderPipeline,wgpu::RenderPipeline,wgpu::ComputePipeline,wgpu::BindGroupLayout,wgpu::BindGroupLayout,wgpu::BindGroupLayout,wgpu::Sampler,wgpu::Sampler){
     let gbuf_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("gbuf"),source:wgpu::ShaderSource::Wgsl(gbuf_shader().into())});
     let light_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("light"),source:wgpu::ShaderSource::Wgsl(light_shader().into())});
@@ -589,6 +657,7 @@ fn collect_node(device:&wgpu::Device, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bg
             let ib=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("ib"),contents:bytemuck::cast_slice(&indices),usage:wgpu::BufferUsages::INDEX});
             let mat=prim.material(); let pbr=mat.pbr_metallic_roughness();
             let bc=pbr.base_color_factor(); let mr=pbr.metallic_factor(); let rr=pbr.roughness_factor(); let em=mat.emissive_factor();
+            let alpha_mode = match mat.alpha_mode() { gltf::material::AlphaMode::Opaque => 0u32, gltf::material::AlphaMode::Mask => 1u32, gltf::material::AlphaMode::Blend => 2u32 };
             let bc_view=pbr.base_color_texture().and_then(|t| gpu_tex.get(t.texture().source().index())).unwrap_or(white);
             let n_view=mat.normal_texture().and_then(|t| gpu_tex.get(t.texture().source().index())).unwrap_or(normal_d);
             let mr_view=pbr.metallic_roughness_texture().and_then(|t| gpu_tex.get(t.texture().source().index())).unwrap_or(mr_d);
@@ -602,7 +671,7 @@ fn collect_node(device:&wgpu::Device, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bg
             ]});
             let shadow_ub=device.create_buffer(&wgpu::BufferDescriptor{label:Some("shadow_ub"),size:std::mem::size_of::<ShadowUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
             let shadow_bg=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shadow_bg"),layout:shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]});
-            out.push(Primitive{vb,ib,index_count:indices.len() as u32,model:world,base_color:bc,metallic:mr,roughness:rr,emissive:em,gbuf_bg,gbuf_ub,shadow_bg,shadow_ub});
+            out.push(Primitive{vb,ib,index_count:indices.len() as u32,model:world,base_color:bc,metallic:mr,roughness:rr,emissive:em,alpha_mode,gbuf_bg,gbuf_ub,shadow_bg,shadow_ub});
         }
     }
     for child in node.children(){ collect_node(device,gbuf_bgl,shadow_bgl,tex_sampler,buffers,gpu_tex,white,normal_d,mr_d,child,world,out); }
