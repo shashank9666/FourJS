@@ -1042,6 +1042,9 @@ impl ApplicationHandler for App {
             wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::Sampler(&nearest)},
             wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::TextureView(&shadow_map)},
             wgpu::BindGroupEntry{binding:7,resource:wgpu::BindingResource::Sampler(&shadow_sampler)},
+            wgpu::BindGroupEntry{binding:8,resource:wgpu::BindingResource::TextureView(&env_view)},
+            wgpu::BindGroupEntry{binding:9,resource:wgpu::BindingResource::Sampler(&tex_sampler)},
+            wgpu::BindGroupEntry{binding:10,resource:wgpu::BindingResource::TextureView(&brdf_view)},
         ]});
         let hiz_bgs = rebuild_hiz_bgs(&device,&hiz_bgl,&hiz,&gbuf.depth);
         let depth_hiz_bg = device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("depth_hiz_bg"),layout:&depth_hiz_bgl,entries:&[
