@@ -33,6 +33,7 @@ struct Primitive {
     vb: wgpu::Buffer, ib: wgpu::Buffer, index_count: u32,
     model: Mat4, base_color:[f32;4], metallic:f32, roughness:f32, emissive:[f32;3],
     gbuf_bg: wgpu::BindGroup, gbuf_ub: wgpu::Buffer,
+    shadow_bg: wgpu::BindGroup, shadow_ub: wgpu::Buffer,
 }
 
 struct GBuffer {
@@ -471,7 +472,7 @@ fn depth_to_hiz_shader() -> &'static str { r#"
 }
 "# }
 
-fn load_glb(device:&wgpu::Device, queue:&wgpu::Queue, gbuf_bgl:&wgpu::BindGroupLayout, tex_sampler:&wgpu::Sampler, path:&str)->Vec<Primitive>{
+fn load_glb(device:&wgpu::Device, queue:&wgpu::Queue, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bgl:&wgpu::BindGroupLayout, tex_sampler:&wgpu::Sampler, path:&str)->Vec<Primitive>{
     let (doc, buffers, images) = gltf::import(path).expect("load glb");
     let mut gpu_tex: Vec<Arc<wgpu::TextureView>> = Vec::new();
     for img in &images {
@@ -488,11 +489,11 @@ fn load_glb(device:&wgpu::Device, queue:&wgpu::Queue, gbuf_bgl:&wgpu::BindGroupL
     let normal_d = Arc::new({ let t=device.create_texture(&wgpu::TextureDescriptor{label:Some("n"),size:wgpu::Extent3d{width:1,height:1,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}); queue.write_texture(wgpu::TexelCopyTextureInfo{texture:&t,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&[128,128,255,255],wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(4),rows_per_image:Some(1)},wgpu::Extent3d{width:1,height:1,depth_or_array_layers:1}); t.create_view(&Default::default())});
     let mr_d = Arc::new({ let t=device.create_texture(&wgpu::TextureDescriptor{label:Some("mr"),size:wgpu::Extent3d{width:1,height:1,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}); queue.write_texture(wgpu::TexelCopyTextureInfo{texture:&t,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&[255,255,0,255],wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(4),rows_per_image:Some(1)},wgpu::Extent3d{width:1,height:1,depth_or_array_layers:1}); t.create_view(&Default::default())});
     let mut prims = Vec::new();
-    for scene in doc.scenes() { for node in scene.nodes() { collect_node(device,gbuf_bgl,tex_sampler,&buffers,&gpu_tex,&white,&normal_d,&mr_d,node,Mat4::IDENTITY,&mut prims); } }
+    for scene in doc.scenes() { for node in scene.nodes() { collect_node(device,gbuf_bgl,shadow_bgl,tex_sampler,&buffers,&gpu_tex,&white,&normal_d,&mr_d,node,Mat4::IDENTITY,&mut prims); } }
     prims
 }
 
-fn collect_node(device:&wgpu::Device, gbuf_bgl:&wgpu::BindGroupLayout, tex_sampler:&wgpu::Sampler, buffers:&[gltf::buffer::Data], gpu_tex:&[Arc<wgpu::TextureView>], white:&Arc<wgpu::TextureView>, normal_d:&Arc<wgpu::TextureView>, mr_d:&Arc<wgpu::TextureView>, node:gltf::Node, parent:Mat4, out:&mut Vec<Primitive>){
+fn collect_node(device:&wgpu::Device, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bgl:&wgpu::BindGroupLayout, tex_sampler:&wgpu::Sampler, buffers:&[gltf::buffer::Data], gpu_tex:&[Arc<wgpu::TextureView>], white:&Arc<wgpu::TextureView>, normal_d:&Arc<wgpu::TextureView>, mr_d:&Arc<wgpu::TextureView>, node:gltf::Node, parent:Mat4, out:&mut Vec<Primitive>){
     let local = Mat4::from_cols_array_2d(&node.transform().matrix());
     let world = parent*local;
     if let Some(mesh)=node.mesh() {
@@ -520,10 +521,12 @@ fn collect_node(device:&wgpu::Device, gbuf_bgl:&wgpu::BindGroupLayout, tex_sampl
                 wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(n_view)},
                 wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(mr_view)},
             ]});
-            out.push(Primitive{vb,ib,index_count:indices.len() as u32,model:world,base_color:bc,metallic:mr,roughness:rr,emissive:em,gbuf_bg,gbuf_ub});
+            let shadow_ub=device.create_buffer(&wgpu::BufferDescriptor{label:Some("shadow_ub"),size:std::mem::size_of::<ShadowUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+            let shadow_bg=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shadow_bg"),layout:shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]});
+            out.push(Primitive{vb,ib,index_count:indices.len() as u32,model:world,base_color:bc,metallic:mr,roughness:rr,emissive:em,gbuf_bg,gbuf_ub,shadow_bg,shadow_ub});
         }
     }
-    for child in node.children(){ collect_node(device,gbuf_bgl,tex_sampler,buffers,gpu_tex,white,normal_d,mr_d,child,world,out); }
+    for child in node.children(){ collect_node(device,gbuf_bgl,shadow_bgl,tex_sampler,buffers,gpu_tex,white,normal_d,mr_d,child,world,out); }
 }
 
 
@@ -627,7 +630,7 @@ impl ApplicationHandler for App {
         let shadow_map = make_shadow(&device);
         let glb_path = std::env::args().nth(1).unwrap_or_else(|| "../assets/house.glb".to_string());
         println!("Loading GLB: {}", glb_path);
-        let primitives = load_glb(&device,&queue,&gbuf_bgl,&tex_sampler,&glb_path);
+        let primitives = load_glb(&device,&queue,&gbuf_bgl,&shadow_bgl,&tex_sampler,&glb_path);
         println!("Loaded {} primitives", primitives.len());
         let light_ub = device.create_buffer(&wgpu::BufferDescriptor{label:Some("light_ub"),size:std::mem::size_of::<LightUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let ssr_ub = device.create_buffer(&wgpu::BufferDescriptor{label:Some("ssr_ub"),size:std::mem::size_of::<SsrUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
@@ -796,12 +799,14 @@ fn render(s:&mut GpuState) {
     let mut enc = s.device.create_command_encoder(&Default::default());
     // Shadow pass
     if s.cfg.shadows_enabled {
-        for (i,p) in s.primitives.iter().enumerate() {
+        for p in &s.primitives {
             let su = ShadowUniforms { vp: shadow_vp.to_cols_array_2d(), model: p.model.to_cols_array_2d() };
-            s.queue.write_buffer(&s.shadow_ub, 0, bytemuck::bytes_of(&su));
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("shadow"), color_attachments:&[], depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&s.shadow_map,depth_ops:Some(wgpu::Operations{load:if i==0 {wgpu::LoadOp::Clear(1.0)} else {wgpu::LoadOp::Load},store:wgpu::StoreOp::Store}),stencil_ops:None}), timestamp_writes:None, occlusion_query_set:None});
-            pass.set_pipeline(&s.shadow_pipeline);
-            pass.set_bind_group(0,&s.shadow_bg,&[]);
+            s.queue.write_buffer(&p.shadow_ub, 0, bytemuck::bytes_of(&su));
+        }
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("shadow"), color_attachments:&[], depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&s.shadow_map,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None}), timestamp_writes:None, occlusion_query_set:None});
+        pass.set_pipeline(&s.shadow_pipeline);
+        for p in &s.primitives {
+            pass.set_bind_group(0,&p.shadow_bg,&[]);
             pass.set_vertex_buffer(0,p.vb.slice(..)); pass.set_index_buffer(p.ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..p.index_count,0,0..1);
         }
