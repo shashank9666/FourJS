@@ -43,6 +43,7 @@ struct GBuffer {
     normal: wgpu::TextureView, // rgba16f: normal.xyz, roughness
     albedo: wgpu::TextureView, // rgba8: albedo.rgb, metallic
     emissive: wgpu::TextureView, // rgba16f: emissive.rgb, ao
+    velocity: wgpu::TextureView, // rg16f: motion vector
     depth: wgpu::TextureView,   // depth24plus
 }
 struct HiZ { texture: wgpu::Texture, views: Vec<wgpu::TextureView>, mips: u32 }
@@ -557,6 +558,7 @@ fn make_gbuf(device:&wgpu::Device,w:u32,h:u32)->GBuffer{
         normal: make_tex(device,w,h,wgpu::TextureFormat::Rgba16Float,u).create_view(&Default::default()),
         albedo: make_tex(device,w,h,wgpu::TextureFormat::Rgba8Unorm,u).create_view(&Default::default()),
         emissive: make_tex(device,w,h,wgpu::TextureFormat::Rgba16Float,u).create_view(&Default::default()),
+        velocity: make_tex(device,w,h,wgpu::TextureFormat::Rg16Float,u).create_view(&Default::default()),
         depth: make_tex(device,w,h,wgpu::TextureFormat::Depth24Plus,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default()),
     }
 }
@@ -620,6 +622,7 @@ fn build_pipelines(device:&wgpu::Device, surface_fmt:wgpu::TextureFormat) -> (wg
             Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba16Float,blend:None,write_mask:wgpu::ColorWrites::ALL}),
             Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba8Unorm,blend:None,write_mask:wgpu::ColorWrites::ALL}),
             Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba16Float,blend:None,write_mask:wgpu::ColorWrites::ALL}),
+            Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rg16Float,blend:None,write_mask:wgpu::ColorWrites::ALL}),
         ],compilation_options:Default::default()}),
         primitive:wgpu::PrimitiveState{topology:wgpu::PrimitiveTopology::TriangleList,cull_mode:None,..Default::default()},
         depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth24Plus,depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:Default::default()}),
@@ -1271,6 +1274,7 @@ fn render(s:&mut GpuState) {
             Some(wgpu::RenderPassColorAttachment{view:&s.gbuf.normal,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color{r:0.5,g:0.5,b:1.0,a:1.0}),store:wgpu::StoreOp::Store}}),
             Some(wgpu::RenderPassColorAttachment{view:&s.gbuf.albedo,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}}),
             Some(wgpu::RenderPassColorAttachment{view:&s.gbuf.emissive,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}}),
+            Some(wgpu::RenderPassColorAttachment{view:&s.gbuf.velocity,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store}}),
         ], depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&s.gbuf.depth,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None}), timestamp_writes:None, occlusion_query_set:None});
         pass.set_pipeline(&s.gbuf_pipeline);
         for p in &s.primitives { pass.set_bind_group(0,&p.gbuf_bg,&[]); pass.set_vertex_buffer(0,p.vb.slice(..)); pass.set_index_buffer(p.ib.slice(..), wgpu::IndexFormat::Uint32); pass.draw_indexed(0..p.index_count,0,0..1); }
