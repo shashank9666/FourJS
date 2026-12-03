@@ -326,6 +326,7 @@ fn ldt(t:texture_2d<f32>, uv:vec2<f32>, dim:vec2<i32>)->vec4<f32>{ let c=clamp(v
   let dim=vec2<i32>(textureDimensions(hdr));
   let exposure=u.params.x; let vign=u.params.y; let chroma=u.params.z; let grain=u.params.w;
   let sat=u.params2.x; let contrast=u.params2.y; let time=u.params2.z; let ssrOn=u.params2.w;
+  let agxOn = true;
   let uvR=i.uv+vec2<f32>(chroma,0.0); let uvB=i.uv-vec2<f32>(chroma,0.0);
   var base=vec3<f32>(ldt(hdr,uvR,dim).r, ldt(hdr,i.uv,dim).g, ldt(hdr,uvB,dim).b);
   base *= exposure;
@@ -337,9 +338,7 @@ fn ldt(t:texture_2d<f32>, uv:vec2<f32>, dim:vec2<i32>)->vec4<f32>{ let c=clamp(v
   base = base + refl.rgb * refl.a * F0;
   let bl = ldt(bloom,i.uv,vec2<i32>(textureDimensions(bloom))).rgb;
   base += bl;
-  let ca = select(u.params2.z, u.params2.z - 100.0, agxOn);
   var outc=select(aces(base), agxDefaultContrastApprox(base), agxOn);
-  if(ca > 0.001){ let dir=i.uv-vec2<f32>(0.5); outc.r=aces(base*(1.0+ca*length(dir))).r; if(agxOn){outc=agxDefaultContrastApprox(base);} }
   let l=dot(outc,vec3<f32>(0.2126,0.7152,0.0722));
   outc=mix(vec3<f32>(l), outc, sat);
   outc=(outc-0.5)*contrast+0.5;
