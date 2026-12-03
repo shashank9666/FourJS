@@ -21,6 +21,7 @@ struct GbufUniforms {
 struct LightUniforms {
     inv_view_proj:[[f32;4];4],
     shadow_vp:[[f32;4];4],
+    view_proj:[[f32;4];4],
     camera_pos:[f32;4], sun_dir:[f32;4], sun_color:[f32;4], ambient:[f32;4],
     l0p:[f32;4], l0c:[f32;4], l1p:[f32;4], l1c:[f32;4], l2p:[f32;4], l2c:[f32;4],
     screen:[f32;4], // w,h,near,far
@@ -1230,7 +1231,7 @@ fn render(s:&mut GpuState) {
         let tu = TransparentUniforms { view_proj: vp.to_cols_array_2d(), model: p.model.to_cols_array_2d(), n0:[nm.x_axis.x,nm.x_axis.y,nm.x_axis.z,0.0], n1:[nm.y_axis.x,nm.y_axis.y,nm.y_axis.z,0.0], n2:[nm.z_axis.x,nm.z_axis.y,nm.z_axis.z,0.0], mat:[p.base_color[0],p.base_color[1],p.base_color[2],p.metallic], mat2:[p.roughness,p.emissive[0],p.emissive[1],p.base_color[3]], cam:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], sun_dir:[sun_dir.x,sun_dir.y,sun_dir.z,0.0], sun_col:sun_col, amb:amb };
         s.queue.write_buffer(&p.transp_ub, 0, bytemuck::bytes_of(&tu));
     }
-    let lu = LightUniforms { inv_view_proj: inv_vp.to_cols_array_2d(), shadow_vp: shadow_vp.to_cols_array_2d(), camera_pos:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], sun_dir:[sun_dir.x,sun_dir.y,sun_dir.z,0.0], sun_color:sun_col, ambient:amb, l0p:[0.9,1.65,2.35,0.0], l0c:[1.0,0.72,0.40,0.9*(1.0-day*0.5)], l1p:[1.6,2.3,1.9,0.0], l1c:[1.0,0.84,0.58,0.8*(1.0-day*0.5)], l2p:[-3.7,0.85,1.9,0.0], l2c:[1.0,0.74,0.45,0.7*(1.0-day*0.5)], screen:[s.config.width as f32, s.config.height as f32, 0.1, 200.0], shadow_params:[if s.cfg.shadows_enabled {1.0} else {0.0}, 0.002, 1.0, 0.0] };
+    let lu = LightUniforms { inv_view_proj: inv_vp.to_cols_array_2d(), shadow_vp: shadow_vp.to_cols_array_2d(), view_proj: vp.to_cols_array_2d(), camera_pos:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], sun_dir:[sun_dir.x,sun_dir.y,sun_dir.z,0.0], sun_color:sun_col, ambient:amb, l0p:[0.9,1.65,2.35,0.0], l0c:[1.0,0.72,0.40,0.9*(1.0-day*0.5)], l1p:[1.6,2.3,1.9,0.0], l1c:[1.0,0.84,0.58,0.8*(1.0-day*0.5)], l2p:[-3.7,0.85,1.9,0.0], l2c:[1.0,0.74,0.45,0.7*(1.0-day*0.5)], screen:[s.config.width as f32, s.config.height as f32, 0.1, 200.0], shadow_params:[if s.cfg.shadows_enabled {1.0} else {0.0}, 0.002, 1.0, 0.0] };
     s.queue.write_buffer(&s.light_ub, 0, bytemuck::bytes_of(&lu));
     let ssru = SsrUniforms { inv_vp: inv_vp.to_cols_array_2d(), vp: vp.to_cols_array_2d(), cam:[cam_pos.x,cam_pos.y,cam_pos.z,1.0], screen:[s.config.width as f32, s.config.height as f32, s.cfg.ssr_max_dist, if s.cfg.ssr_enabled { s.cfg.ssr_strength } else { 0.0 }] };
     s.queue.write_buffer(&s.ssr_ub, 0, bytemuck::bytes_of(&ssru));
