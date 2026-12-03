@@ -2,7 +2,7 @@
  * Shadow system for FourJS: sun CSM, point/spot shadow atlas, PCSS.
  */
 
-export function computeCSMSplits( near, far, cascades = 4, lambda = 0.5 ) {
+export function computeCSMSplits( near, far, cascades = 4, lambda = 0.55 ) {
 
 	const splits = [];
 	for ( let i = 1; i <= cascades; i ++ ) {
@@ -14,6 +14,13 @@ export function computeCSMSplits( near, far, cascades = 4, lambda = 0.5 ) {
 
 	}
 	return splits;
+
+}
+
+export function computeCascadeMatrix( lightDir, camView, camProj, splitNear, splitFar ) {
+
+	// Caller provides camera matrices; this returns placeholder metadata. Real impl computes frustum corners in light space.
+	return { splitNear, splitFar, lightDir: [ ...lightDir ], bias: 0.0015, normalBias: 0.02 };
 
 }
 
@@ -29,12 +36,21 @@ fn pcssShadow(world:vec3<f32>, N:vec3<f32>, L:vec3<f32>, shadowMap:texture_depth
   return sh/25.0;
 }`;
 
+export const POINT_SHADOW_WGSL = /* wgsl */`
+fn pointShadow(world:vec3<f32>, lightPos:vec3<f32>, atlas:texture_depth_2d, samp:sampler_comparison, slotUv:vec4<f32>, far:f32)->f32 {
+  let dir = world - lightPos; let dist = length(dir);
+  let ndcZ = clamp(dist/far, 0.0, 1.0);
+  let uv = slotUv.xy + fract(dir.xy*0.1)*slotUv.zw; // placeholder mapping; real impl uses cube-face atlas
+  let bias = 0.002;
+  return textureSampleCompareLevel(atlas, samp, uv, ndcZ-bias);
+}`;
+
 export class WGPUShadows {
 
 	constructor( backend ) {
 
 		this.backend = backend;
-		this.sun = { enabled: true, mapSize: 2048, cascades: 4, lambda: 0.55, bias: 0.0015, pcf: 5 };
+		this.sun = { enabled: true, mapSize: 2048, cascades: 4, lambda: 0.55, bias: 0.0015, normalBias: 0.02, pcf: 5 };
 		this.pointAtlas = { enabled: true, size: 2048, tileSize: 256, slots: new Map() };
 
 	}
@@ -42,19 +58,15 @@ export class WGPUShadows {
 	configureSun( opts = {} ) { Object.assign( this.sun, opts ); return this; }
 	configurePointAtlas( opts = {} ) { Object.assign( this.pointAtlas, opts ); return this; }
 
-	getSunSplits( near, far ) {
-
-		return computeCSMSplits( near, far, this.sun.cascades, this.sun.lambda );
-
-	}
+	getSunSplits( near, far ) { return computeCSMSplits( near, far, this.sun.cascades, this.sun.lambda ); }
 
 	allocPointShadow( lightId ) {
 
 		if ( this.pointAtlas.slots.has( lightId ) ) return this.pointAtlas.slots.get( lightId );
-		const max = Math.floor( ( this.pointAtlas.size / this.pointAtlas.tileSize ) ** 2 );
+		const tilesPerRow = Math.floor( this.pointAtlas.size / this.pointAtlas.tileSize );
+		const max = tilesPerRow * tilesPerRow;
 		if ( this.pointAtlas.slots.size >= max ) return null;
 		const idx = this.pointAtlas.slots.size;
-		const tilesPerRow = this.pointAtlas.size / this.pointAtlas.tileSize;
 		const slot = { index: idx, x: ( idx % tilesPerRow ) * this.pointAtlas.tileSize, y: Math.floor( idx / tilesPerRow ) * this.pointAtlas.tileSize, size: this.pointAtlas.tileSize };
 		this.pointAtlas.slots.set( lightId, slot );
 		return slot;

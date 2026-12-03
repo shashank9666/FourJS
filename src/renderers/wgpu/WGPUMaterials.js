@@ -33,7 +33,6 @@ function clamp01( v ) { return Math.min( 1, Math.max( 0, v ) ); }
 
 export function validateAlbedo( srgb ) {
 
-	// Heuristic: avoid near-black crush and extreme saturated albedo for dielectric realism
 	const max = Math.max( srgb[ 0 ], srgb[ 1 ], srgb[ 2 ] );
 	const min = Math.min( srgb[ 0 ], srgb[ 1 ], srgb[ 2 ] );
 	const warnings = [];
@@ -52,4 +51,11 @@ fn clearcoatLobe(N:vec3<f32>,V:vec3<f32>,L:vec3<f32>,strength:f32,roughness:f32)
   return D*strength*0.25;
 }`;
 
-export default { PBR_EXTENSIONS, normalizePBRMaterial, validateAlbedo };
+export const TRANSMISSION_WGSL = /* wgsl */`
+fn transmissionBTDF(baseColor:vec3<f32>, transmission:f32, thickness:f32, ior:f32, attenuationColor:vec3<f32>, attenuationDist:f32)->vec3<f32>{
+  if(transmission<=0.0){ return vec3<f32>(0.0); }
+  let atten = select(vec3<f32>(1.0), exp(-log(max(attenuationColor,vec3<f32>(0.001))) * max(thickness,0.0)/max(attenuationDist,0.001)), attenuationDist < 1000000.0);
+  return baseColor * atten * transmission;
+}`;
+
+export default { PBR_EXTENSIONS, normalizePBRMaterial, validateAlbedo, CLEARCOAT_WGSL, TRANSMISSION_WGSL };

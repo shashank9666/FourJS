@@ -33,7 +33,9 @@ fn worldFromDepth(uv:vec2<f32>, d:f32)->vec3<f32>{ let ndc=vec4<f32>(uv.x*2.0-1.
   var mn=curCol; var mx=curCol;
   for(var y=-1;y<=1;y=y+1){ for(var x=-1;x<=1;x=x+1){ let s=textureLoad(cur,clamp(c+vec2<i32>(x,y),vec2<i32>(0),dim-1),0).rgb; mn=min(mn,s); mx=max(mx,s);} }
   histCol=clamp(histCol,mn,mx);
-  let blend = select(0.08, 1.0, prevUv.x<0.0||prevUv.x>1.0||prevUv.y<0.0||prevUv.y>1.0);
+  let prevD = textureSampleLevel(depth,samp,prevUv,0.0);
+  let disocclusion = abs(prevD - d) > 0.01;
+  let blend = select(0.08, 1.0, prevUv.x<0.0||prevUv.x>1.0||prevUv.y<0.0||prevUv.y>1.0 || disocclusion);
   return vec4<f32>(mix(histCol,curCol,blend),1.0);
 }`;
 
@@ -49,6 +51,7 @@ struct U { params:vec4<f32>, params2:vec4<f32> };
 struct VSOut { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> };
 @vertex fn vs(@builtin(vertex_index) i:u32)->VSOut { var p=array<vec2<f32>,3>(vec2<f32>(-1.0,-3.0),vec2<f32>(3.0,1.0),vec2<f32>(-1.0,1.0)); var o:VSOut; o.pos=vec4<f32>(p[i],0.0,1.0); o.uv=o.pos.xy*vec2<f32>(0.5,-0.5)+0.5; return o; }
 fn aces(x:vec3<f32>)->vec3<f32>{ let a=2.51; let b=0.03; let c=2.43; let d=0.59; let e=0.14; return clamp((x*(a*x+b))/(x*(c*x+d)+e),vec3<f32>(0.0),vec3<f32>(1.0)); }
+fn agx(x:vec3<f32>)->vec3<f32>{ let m=mat3x3<f32>(0.842,0.0423,0.0424,0.0784,0.878,0.0784,0.0792,0.0792,0.879); var v=m*x; v=clamp((log2(max(v,vec3<f32>(1e-4)))+12.47393)/16.5,vec3<f32>(0.0),vec3<f32>(1.0)); v=(v*v*(3.0-2.0*v)); let mi=mat3x3<f32>(1.196,-0.0529,-0.0529,-0.098,-1.151,-0.098,-0.099,-0.099,1.151); return clamp(mi*v,vec3<f32>(0.0),vec3<f32>(1.0)); }
 fn ldt(t:texture_2d<f32>, uv:vec2<f32>, dim:vec2<i32>)->vec4<f32>{ let c=clamp(vec2<i32>(uv*vec2<f32>(dim)),vec2<i32>(0),dim-1); return textureLoad(t,c,0); }
 @fragment fn fs(i:VSOut)->@location(0) vec4<f32> {
   let dim=vec2<i32>(textureDimensions(hdr));
@@ -69,4 +72,6 @@ fn ldt(t:texture_2d<f32>, uv:vec2<f32>, dim:vec2<i32>)->vec4<f32>{ let c=clamp(v
   return vec4<f32>(outc,1.0);
 }`;
 
-export default { BLOOM_THRESHOLD_WGSL, BLOOM_BLUR_WGSL, TAA_VELOCITY_WGSL, COMPOSITE_WGSL };
+export function physicalExposure( ev100 ) { return 1.0 / ( 1.2 * Math.pow( 2, ev100 ) ); }
+
+export default { BLOOM_THRESHOLD_WGSL, BLOOM_BLUR_WGSL, TAA_VELOCITY_WGSL, COMPOSITE_WGSL, physicalExposure };

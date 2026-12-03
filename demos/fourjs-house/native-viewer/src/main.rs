@@ -259,6 +259,13 @@ struct U { params:vec4<f32>, params2:vec4<f32> };
 struct VSOut { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> };
 @vertex fn vs(@builtin(vertex_index) i:u32)->VSOut { var p=array<vec2<f32>,3>(vec2<f32>(-1.0,-3.0),vec2<f32>(3.0,1.0),vec2<f32>(-1.0,1.0)); var o:VSOut; o.pos=vec4<f32>(p[i],0.0,1.0); o.uv=o.pos.xy*vec2<f32>(0.5,-0.5)+0.5; return o; }
 fn aces(x:vec3<f32>)->vec3<f32>{ let a=2.51; let b=0.03; let c=2.43; let d=0.59; let e=0.14; return clamp((x*(a*x+b))/(x*(c*x+d)+e),vec3<f32>(0.0),vec3<f32>(1.0)); }
+fn agxDefaultContrastApprox(x:vec3<f32>)->vec3<f32>{
+  let m1=mat3x3<f32>(0.842479062253094,0.0423282422610123,0.0423756549057051,0.0784335999999992,0.878468636469772,0.0784336,0.0792237451477643,0.0791661274605434,0.879142973793104);
+  let m2=mat3x3<f32>(1.19687900512017,-0.0528968517574562,-0.0529716355144438,-0.0980208811401368,1.15190312990417,-0.0980434501171241,-0.0990297440797205,-0.0989611768448433,1.15107367264116);
+  var v=m1*x; let min_ev=vec3<f32>(-12.47393); let max_ev=vec3<f32>(4.026069); v=clamp(log2(max(v,vec3<f32>(1e-10))),min_ev,max_ev); v=(v-min_ev)/(max_ev-min_ev);
+  let c=v*v*(3.0-2.0*v);
+  return clamp(m2*c,vec3<f32>(0.0),vec3<f32>(1.0));
+}
 fn hash(p:vec2<f32>)->f32{ return fract(sin(dot(p,vec2<f32>(127.1,311.7)))*43758.5453); }
 fn ldt(t:texture_2d<f32>, uv:vec2<f32>, dim:vec2<i32>)->vec4<f32>{ let c=clamp(vec2<i32>(uv*vec2<f32>(dim)),vec2<i32>(0),dim-1); return textureLoad(t,c,0); }
 @fragment fn fs(i:VSOut)->@location(0) vec4<f32> {
@@ -276,7 +283,7 @@ fn ldt(t:texture_2d<f32>, uv:vec2<f32>, dim:vec2<i32>)->vec4<f32>{ let c=clamp(v
   base = base + refl.rgb * refl.a * F0;
   let bl = ldt(bloom,i.uv,vec2<i32>(textureDimensions(bloom))).rgb;
   base += bl;
-  var outc=aces(base);
+  var outc=agxDefaultContrastApprox(base); // AgX default; ACES available
   let l=dot(outc,vec3<f32>(0.2126,0.7152,0.0722));
   outc=mix(vec3<f32>(l), outc, sat);
   outc=(outc-0.5)*contrast+0.5;
@@ -373,6 +380,7 @@ fn viewPos(uv:vec2<f32>, d:f32)->vec3<f32>{ let ndc=vec4<f32>(uv.x*2.-1.,(1.-uv.
   let ao=1.0-(occ/16.0)*u.params.y; return vec4<f32>(clamp(ao,0.0,1.0),0.0,0.0,1.0);
 }"# }
 
+fn physical_exposure(ev100:f32)->f32{ 1.0/(1.2*(2.0f32.powf(ev100))) }
 fn bloom_threshold_shader()->&'static str { r#"struct U { params:vec4<f32> }; @group(0) @binding(0) var<uniform> u:U; @group(0) @binding(1) var src: texture_2d<f32>; @group(0) @binding(2) var samp: sampler;
 struct VSOut{@builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32>}; @vertex fn vs(@builtin(vertex_index) i:u32)->VSOut{ var p=array<vec2<f32>,3>(vec2<f32>(-1.,-3.),vec2<f32>(3.,1.),vec2<f32>(-1.,1.)); var o:VSOut; o.pos=vec4<f32>(p[i],0.,1.); o.uv=o.pos.xy*vec2<f32>(0.5,-0.5)+0.5; return o; }
 @fragment fn fs(i:VSOut)->@location(0) vec4<f32>{ let c=textureSampleLevel(src,samp,i.uv,0.0).rgb; let b=max(max(c.r,c.g),c.b); let w=max(0.0,b-u.params.x)/(b+0.001); return vec4<f32>(c*w,1.0); }"# }

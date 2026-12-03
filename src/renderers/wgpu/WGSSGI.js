@@ -60,7 +60,9 @@ fn worldFromDepth(uv:vec2<f32>, d:f32)->vec3<f32>{ let ndc=vec4<f32>(uv.x*2.0-1.
   for(var y=-1;y<=1;y=y+1){ for(var x=-1;x<=1;x=x+1){ let s=textureLoad(cur,clamp(c+vec2<i32>(x,y),vec2<i32>(0),dim-1),0).rgb; mn=min(mn,s); mx=max(mx,s);} }
   histCol=clamp(histCol,mn,mx);
   let valid = prevUv.x>=0.0 && prevUv.x<=1.0 && prevUv.y>=0.0 && prevUv.y<=1.0;
-  let blend = select(1.0, 0.1, valid);
+  let prevD = textureSampleLevel(depth,samp,prevUv,0.0);
+  let disocclusion = abs(prevD-d) > 0.01;
+  let blend = select(0.1, 1.0, !valid || disocclusion);
   return vec4<f32>(mix(histCol,curCol,blend),1.0);
 }`;
 
