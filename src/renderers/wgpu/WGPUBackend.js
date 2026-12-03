@@ -62,6 +62,54 @@ class WGPUBackend extends WebGPUBackend {
 
 	}
 
+	createFullscreenPipeline( shader, vertexEntry = 'vs_fullscreen', fragmentEntry = 'fs_main', targetFormat = 'rgba8unorm' ) {
+
+		return this.wgpuDevice.createFullscreenPipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createUniformBindGroup( pipeline, buffer ) {
+
+		return this.wgpuDevice.createUniformBindGroup( pipeline, buffer );
+
+	}
+
+	createSampler( filter = 'linear', address = 'clamp-to-edge' ) {
+
+		return this.wgpuDevice.createSampler( filter, address );
+
+	}
+
+	createTaaPipeline( shader, vertexEntry = 'vs_fullscreen', fragmentEntry = 'fs_main', targetFormat = 'rgba8unorm' ) {
+
+		return this.wgpuDevice.createTaaPipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createTaaBindGroup( pipeline, currentView, historyView, depthView, sampler, paramsBuffer ) {
+
+		return this.wgpuDevice.createTaaBindGroup( pipeline, currentView, historyView, depthView, sampler, paramsBuffer );
+
+	}
+
+	createVelocityPipeline( shader, vertexEntry = 'vs_main', fragmentEntry = 'fs_main', colorFormat = 'rgba8unorm', velocityFormat = 'rgba16float' ) {
+
+		return this.wgpuDevice.createVelocityPipeline( shader, vertexEntry, fragmentEntry, colorFormat, velocityFormat );
+
+	}
+
+	createTaaVelocityPipeline( shader, vertexEntry = 'vs_fullscreen', fragmentEntry = 'fs_main', targetFormat = 'rgba8unorm' ) {
+
+		return this.wgpuDevice.createTaaVelocityPipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createTaaVelocityBindGroup( pipeline, currentView, historyView, depthView, velocityView, sampler, paramsBuffer ) {
+
+		return this.wgpuDevice.createTaaVelocityBindGroup( pipeline, currentView, historyView, depthView, velocityView, sampler, paramsBuffer );
+
+	}
+
 	createCommandEncoder() {
 
 		return this.wgpuDevice.createCommandEncoder();
