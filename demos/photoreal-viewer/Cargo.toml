@@ -1,0 +1,16 @@
+[package]
+name = "fourjs-photoreal-viewer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wgpu = "23"
+winit = "0.30"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.29"
+egui = "0.30"
+egui-wgpu = "0.30"
+egui-winit = "0.30"
+env_logger = "0.11"
+log = "0.4"

@@ -1,8 +1,7 @@
 # FourJS
 
-FourJS is a fork of [three.js](https://github.com/mrdoob/three.js) exploring a **native Rust + wgpu** rendering backend alongside the browser/WebGPU path. Same scene/assets (GLB, PBR textures), two runtimes:
+FourJS is a fork of [three.js](https://github.com/mrdoob/three.js) focused on a **native Rust + wgpu** rendering backend — depending only on `wgpu`, with no browser needed.
 
-- **Web**: Three.js/WebGPU build (`build/three.webgpu.js`) for browser demos.
 - **Native**: Rust `wgpu` backend (`native/fourjs_wgpu.node`, Vulkan/Metal/DX12) for headless benchmarks, tools, and native apps.
 
 ## Why

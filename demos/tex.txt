@@ -1,0 +1,2 @@
+cd 'd:\FourJS\FourJS\demos\fourjs-house\native-viewer'
+.\target\release\fourjs-house-viewer.exe ..\assets\house.glb
