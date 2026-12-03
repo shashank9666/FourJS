@@ -238,20 +238,21 @@ struct VSOut { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> };
 @vertex fn vs(@builtin(vertex_index) i:u32)->VSOut { var p=array<vec2<f32>,3>(vec2<f32>(-1.0,-3.0),vec2<f32>(3.0,1.0),vec2<f32>(-1.0,1.0)); var o:VSOut; o.pos=vec4<f32>(p[i],0.0,1.0); o.uv=o.pos.xy*vec2<f32>(0.5,-0.5)+0.5; return o; }
 fn aces(x:vec3<f32>)->vec3<f32>{ let a=2.51; let b=0.03; let c=2.43; let d=0.59; let e=0.14; return clamp((x*(a*x+b))/(x*(c*x+d)+e),vec3<f32>(0.0),vec3<f32>(1.0)); }
 fn hash(p:vec2<f32>)->f32{ return fract(sin(dot(p,vec2<f32>(127.1,311.7)))*43758.5453); }
+fn ldt(t:texture_2d<f32>, uv:vec2<f32>, dim:vec2<i32>)->vec4<f32>{ let c=clamp(vec2<i32>(uv*vec2<f32>(dim)),vec2<i32>(0),dim-1); return textureLoad(t,c,0); }
 @fragment fn fs(i:VSOut)->@location(0) vec4<f32> {
-  let dim=vec2<i32>(textureDimensions(hdr)); let c=vec2<i32>(i.uv*vec2<f32>(dim));
+  let dim=vec2<i32>(textureDimensions(hdr));
   let exposure=u.params.x; let vign=u.params.y; let chroma=u.params.z; let grain=u.params.w;
   let sat=u.params2.x; let contrast=u.params2.y; let time=u.params2.z; let ssrOn=u.params2.w;
   let uvR=i.uv+vec2<f32>(chroma,0.0); let uvB=i.uv-vec2<f32>(chroma,0.0);
-  var base=vec3<f32>(textureSampleLevel(hdr,samp,uvR,0.0).r, textureSampleLevel(hdr,samp,i.uv,0.0).g, textureSampleLevel(hdr,samp,uvB,0.0).b);
+  var base=vec3<f32>(ldt(hdr,uvR,dim).r, ldt(hdr,i.uv,dim).g, ldt(hdr,uvB,dim).b);
   base *= exposure;
-  let ao = textureSampleLevel(ssao,samp,i.uv,0.0).r;
-  base *= mix(1.0, ao, 1.0);
-  let refl=textureSampleLevel(ssr,samp,i.uv,0.0) * ssrOn;
-  let met=textureLoad(gA,c,0).w;
+  let ao = ldt(ssao,i.uv,dim).r;
+  base *= ao;
+  let refl=ldt(ssr,i.uv,dim) * ssrOn;
+  let met=ldt(gA,i.uv,dim).w;
   let F0=mix(vec3<f32>(0.04), base, met);
   base = base + refl.rgb * refl.a * F0;
-  let bl = textureSampleLevel(bloom,samp,i.uv,0.0).rgb;
+  let bl = ldt(bloom,i.uv,vec2<i32>(textureDimensions(bloom))).rgb;
   base += bl;
   var outc=aces(base);
   let l=dot(outc,vec3<f32>(0.2126,0.7152,0.0722));
@@ -439,11 +440,11 @@ fn build_composite_pipeline(device:&wgpu::Device,surface_fmt:wgpu::TextureFormat
     let bgl=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("comp_bgl"),entries:&[
         wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
         wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:false},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
-        wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
+        wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:false},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
         wgpu::BindGroupLayoutEntry{binding:3,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:false},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
         wgpu::BindGroupLayoutEntry{binding:4,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
-        wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
-        wgpu::BindGroupLayoutEntry{binding:6,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
+        wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:false},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
+        wgpu::BindGroupLayoutEntry{binding:6,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),count:None},
     ]});
     let pl=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:None,bind_group_layouts:&[&bgl],push_constant_ranges:&[]});
     let p=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("comp"),layout:Some(&pl),
@@ -718,7 +719,7 @@ impl ApplicationHandler for App {
             wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&gbuf.albedo)},
             wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&ssao_tex)},
             wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&bloom_a)},
-            wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&tex_sampler)},
+            wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&nearest)},
         ]});
         let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shadow_bg"),layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]});
         let shadow_bgs: Vec<wgpu::BindGroup> = primitives.iter().map(|p| device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]})).collect();
@@ -752,7 +753,7 @@ impl ApplicationHandler for App {
                 s.taa_bg_a=s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.taa_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.taa_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.hdr)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&s.taa_b)},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.depth)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
                 s.taa_bg_b=s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.taa_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.taa_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.hdr)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&s.taa_a)},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.depth)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
                 s.fxaa_bg=s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.fxaa_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.fxaa_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.hdr)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
-                s.composite_bg=s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.composite_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.composite_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.hdr)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&s.ssr)},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.albedo)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&s.ssao_tex)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&s.bloom_a)},wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
+                s.composite_bg=s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.composite_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.composite_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.hdr)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&s.ssr)},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.albedo)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&s.ssao_tex)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&s.bloom_a)},wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.nearest)}]});
             } },
             WindowEvent::MouseInput{state,button,..}=>{ match button { MouseButton::Left=>s.dragging=state==ElementState::Pressed, MouseButton::Right=>s.panning=state==ElementState::Pressed, _=>{} } },
             WindowEvent::CursorMoved{position,..}=>{ let dx=position.x-s.last_mouse.0; let dy=position.y-s.last_mouse.1; s.last_mouse=(position.x,position.y); if s.dragging { s.cam_theta -= dx as f32*0.005; s.cam_phi=(s.cam_phi - dy as f32*0.005).clamp(0.15,3.0); } if s.panning { let sc=s.cam_r*0.002; s.cam_target += Vec3::new(-dx as f32*sc, dy as f32*sc, 0.0); } },
@@ -875,7 +876,7 @@ fn render(s:&mut GpuState) {
         wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.albedo)},
         wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&s.ssao_tex)},
         wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&s.bloom_a)},
-        wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)},
+        wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.nearest)},
     ]});
     // FXAA optional: render post to hdr then fxaa to swap? For simplicity apply FXAA as a separate pass on swapchain not possible; do FXAA on post_hdr into an intermediate. Simpler: skip FXAA separate pass, do post directly.
     if s.settings.aa_mode!=AaMode::Fxaa {
@@ -890,7 +891,7 @@ fn render(s:&mut GpuState) {
             wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.albedo)},
             wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&s.ssao_tex)},
             wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&s.bloom_a)},
-            wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)},
+            wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.nearest)},
         ]});
         let fxaa_in = &s.taa_a; // reuse as temp
         {
