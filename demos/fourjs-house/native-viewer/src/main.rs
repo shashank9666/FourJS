@@ -72,7 +72,7 @@ struct GpuState {
     ssao_tex: wgpu::TextureView, ssgi_tex: wgpu::TextureView, ssgi_a: wgpu::TextureView, ssgi_b: wgpu::TextureView, ssgi_denoised: wgpu::TextureView, ssgi_history: bool, bloom_a: wgpu::TextureView, bloom_b: wgpu::TextureView,
     taa_a: wgpu::TextureView, taa_b: wgpu::TextureView, taa_history: bool,
     shadow_map: wgpu::TextureView, shadow_bg: wgpu::BindGroup, shadow_ub: wgpu::Buffer,
-    env_view: wgpu::TextureView,
+    env_view: wgpu::TextureView, brdf_view: wgpu::TextureView,
     light_bg: wgpu::BindGroup, light_ub: wgpu::Buffer, hiz_bgs: Vec<wgpu::BindGroup>, depth_hiz_bg: wgpu::BindGroup,
     ssr_bg: wgpu::BindGroup, ssr_ub: wgpu::Buffer, composite_bg: wgpu::BindGroup, composite_ub: wgpu::Buffer,
     taa_bg_a: wgpu::BindGroup, taa_bg_b: wgpu::BindGroup, taa_ub: wgpu::Buffer,
@@ -139,6 +139,7 @@ struct U { invVP:mat4x4<f32>, shadowVP:mat4x4<f32>, viewProj:mat4x4<f32>, cam:ve
 @group(0) @binding(7) var shadowSamp: sampler_comparison;
 @group(0) @binding(8) var envTex: texture_2d<f32>;
 @group(0) @binding(9) var envSamp: sampler;
+@group(0) @binding(10) var brdfLut: texture_2d<f32>;
 struct VSOut { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> };
 @vertex fn vs(@builtin(vertex_index) i:u32)->VSOut { var p=array<vec2<f32>,3>(vec2<f32>(-1.0,-3.0),vec2<f32>(3.0,1.0),vec2<f32>(-1.0,1.0)); var o:VSOut; o.pos=vec4<f32>(p[i],0.0,1.0); o.uv=o.pos.xy*vec2<f32>(0.5,-0.5)+0.5; return o; }
 fn D_GGX(N:vec3<f32>,H:vec3<f32>,r:f32)->f32{ let a=r*r; let a2=a*a; let NdotH=max(dot(N,H),0.0); let d=NdotH*NdotH*(a2-1.0)+1.0; return a2/(3.14159265*d*d+0.0001); }
@@ -208,7 +209,8 @@ fn shadowFactor(world:vec3<f32>, N:vec3<f32>, L:vec3<f32>)->f32{
   let diffuseIBL = kD_ibl * albedo * irr;
   let R = reflect(-V, N);
   let envCol = envSample(R);
-  let specIBL = envBRDFApprox(F0, rough, NdotV) * envCol * (0.7 + 0.5*(1.0-rough));
+  let brdf = textureSampleLevel(brdfLut, envSamp, vec2<f32>(NdotV, rough), 0.0).rg;
+  let specIBL = (F0 * brdf.x + brdf.y) * envCol * (0.7 + 0.5*(1.0-rough));
   var color = (diffuseIBL + specIBL) * u.amb.a * 1.6;
   // direct sun
   color += pbr(N,V,Ls,u.sunCol.rgb*u.sunCol.a*sh,albedo,met,rough);
@@ -516,6 +518,39 @@ fn load_hdr_texture(device:&wgpu::Device, queue:&wgpu::Queue, path:&std::path::P
 fn make_tex(device:&wgpu::Device,w:u32,h:u32,fmt:wgpu::TextureFormat,usage:wgpu::TextureUsages)->wgpu::Texture{
     device.create_texture(&wgpu::TextureDescriptor{label:None,size:wgpu::Extent3d{width:w.max(1),height:h.max(1),depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:fmt,usage,view_formats:&[]})
 }
+
+fn generate_brdf_lut()->(u32,u32,Vec<u16>){
+    let size=256u32; let mut out=vec![0u16;(size*size*2) as usize];
+    fn radical_inverse_vdc(mut bits:u32)->f32{ bits=(bits<<16)|(bits>>16); bits=((bits&0x55555555)<<1)|((bits&0xAAAAAAAA)>>1); bits=((bits&0x33333333)<<2)|((bits&0xCCCCCCCC)>>2); bits=((bits&0x0F0F0F0F)<<4)|((bits&0xF0F0F0F0)>>4); bits=((bits&0x00FF00FF)<<8)|((bits&0xFF00FF00)>>8); bits as f32 * 2.328_306_4e-10 }
+    fn hammersley(i:u32,n:u32)->[f32;2]{ [i as f32/n as f32, radical_inverse_vdc(i)] }
+    fn importance_sample_ggx(xi:[f32;2],n:[f32;3],roughness:f32)->[f32;3]{
+        let a=roughness*roughness; let phi=6.2831853*xi[0]; let cos_t=((1.0-xi[1])/(1.0+(a*a-1.0)*xi[1])).sqrt(); let sin_t=(1.0-cos_t*cos_t).max(0.0).sqrt();
+        let h=[phi.cos()*sin_t, phi.sin()*sin_t, cos_t];
+        let up = if n[2].abs()<0.999 {[0.0,0.0,1.0]} else {[1.0,0.0,0.0]};
+        let tx=[up[1]*n[2]-up[2]*n[1], up[2]*n[0]-up[0]*n[2], up[0]*n[1]-up[1]*n[0]];
+        let tl=(tx[0]*tx[0]+tx[1]*tx[1]+tx[2]*tx[2]).sqrt().max(1e-5);
+        let t=[tx[0]/tl,tx[1]/tl,tx[2]/tl];
+        let b=[n[1]*t[2]-n[2]*t[1], n[2]*t[0]-n[0]*t[2], n[0]*t[1]-n[1]*t[0]];
+        let s=[t[0]*h[0]+b[0]*h[1]+n[0]*h[2], t[1]*h[0]+b[1]*h[1]+n[1]*h[2], t[2]*h[0]+b[2]*h[1]+n[2]*h[2]];
+        let sl=(s[0]*s[0]+s[1]*s[1]+s[2]*s[2]).sqrt().max(1e-5); [s[0]/sl,s[1]/sl,s[2]/sl]
+    }
+    fn g_schlick_ggx(ndotv:f32, roughness:f32)->f32{ let a=roughness; let k=(a*a)/2.0; ndotv/(ndotv*(1.0-k)+k) }
+    fn g_smith(n:[f32;3],v:[f32;3],l:[f32;3],roughness:f32)->f32{ let ndotv=(n[0]*v[0]+n[1]*v[1]+n[2]*v[2]).max(0.0); let ndotl=(n[0]*l[0]+n[1]*l[1]+n[2]*l[2]).max(0.0); g_schlick_ggx(ndotv,roughness)*g_schlick_ggx(ndotl,roughness) }
+    for y in 0..size { for x in 0..size {
+        let ndotv=((x as f32+0.5)/size as f32).max(0.001); let roughness=((y as f32+0.5)/size as f32).max(0.001);
+        let v=[(1.0-ndotv*ndotv).max(0.0).sqrt(),0.0,ndotv]; let n=[0.0,0.0,1.0];
+        let mut a=0.0f32; let mut b=0.0f32; let sc=1024u32;
+        for i in 0..sc { let xi=hammersley(i,sc); let h=importance_sample_ggx(xi,n,roughness); let vdh=(v[0]*h[0]+v[1]*h[1]+v[2]*h[2]).max(0.0); let l=[2.0*vdh*h[0]-v[0],2.0*vdh*h[1]-v[1],2.0*vdh*h[2]-v[2]]; let ndotl=l[2].max(0.0); let ndoth=h[2].max(0.0); let vdoth=vdh; if ndotl>0.0 { let g=g_smith(n,v,l,roughness); let g_vis=(g*vdoth)/(ndoth*ndotv+0.0001); let fc=(1.0-vdoth).powf(5.0); a+=(1.0-fc)*g_vis; b+=fc*g_vis; } }
+        let idx=((y*size+x)*2) as usize; out[idx]=half::f16::from_f32(a/sc as f32).to_bits(); out[idx+1]=half::f16::from_f32(b/sc as f32).to_bits();
+    }}
+    (size,size,out)
+}
+fn make_brdf_lut(device:&wgpu::Device, queue:&wgpu::Queue)->wgpu::TextureView{
+    let (w,h,data)=generate_brdf_lut();
+    let tex=device.create_texture(&wgpu::TextureDescriptor{label:Some("brdf_lut"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rg16Float,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+    queue.write_texture(wgpu::TexelCopyTextureInfo{texture:&tex,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All}, bytemuck::cast_slice(&data), wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(4*w),rows_per_image:Some(h)}, wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1});
+    tex.create_view(&Default::default())
+}
 fn make_gbuf(device:&wgpu::Device,w:u32,h:u32)->GBuffer{
     let u = wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING;
     GBuffer{
@@ -602,6 +637,7 @@ fn build_pipelines(device:&wgpu::Device, surface_fmt:wgpu::TextureFormat) -> (wg
         wgpu::BindGroupLayoutEntry{binding:7,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),count:None},
         wgpu::BindGroupLayoutEntry{binding:8,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
         wgpu::BindGroupLayoutEntry{binding:9,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
+        wgpu::BindGroupLayoutEntry{binding:10,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
     ]});
     let light_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("light_pl"),bind_group_layouts:&[&light_bgl],push_constant_ranges:&[]});
     let light_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
@@ -984,6 +1020,7 @@ impl ApplicationHandler for App {
         println!("Loading GLB: {}", glb_path);
         let env_path = std::path::PathBuf::from(&glb_path).parent().unwrap_or(std::path::Path::new(".")).join("env_1k.hdr");
         let env_view = if env_path.exists() { println!("Loading HDR: {}", env_path.display()); load_hdr_texture(&device,&queue,&env_path) } else { println!("HDR not found, using fallback"); make_rtv(&device,1,1,wgpu::TextureFormat::Rgba16Float) };
+        let brdf_view = make_brdf_lut(&device,&queue);
         let primitives = load_glb(&device,&queue,&gbuf_bgl,&shadow_bgl,&transp_bgl,&tex_sampler,&glb_path);
         println!("Loaded {} primitives", primitives.len());
         let light_ub = device.create_buffer(&wgpu::BufferDescriptor{label:Some("light_ub"),size:std::mem::size_of::<LightUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
@@ -1100,7 +1137,7 @@ impl ApplicationHandler for App {
         ]});
         let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shadow_bg"),layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]});
         let shadow_bgs: Vec<wgpu::BindGroup> = primitives.iter().map(|p| device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]})).collect();
-        self.state = Some(GpuState{ window,surface,device,queue,config,gbuf_pipeline,light_pipeline,hiz_pipeline,depth_hiz_pipeline:depth_hiz_p,ssr_pipeline,composite_pipeline,shadow_pipeline,shadow_bgl,taa_pipeline,taa_bgl,ssao_pipeline,ssao_bgl,ssgi_pipeline,ssgi_bgl,ssgi_temporal_pipeline,ssgi_temporal_bgl,ssgi_denoise_pipeline,ssgi_denoise_bgl,add_blend_pipeline,add_blend_bgl,transp_pipeline,transp_bgl,bloom_threshold_pipeline,bloom_blur_pipeline,bloom_bgl,bloom_blur_bgl,fxaa_pipeline,fxaa_bgl,blit_pipeline,blit_bgl,gbuf_bgl,light_bgl,hiz_bgl,depth_hiz_bgl,ssr_bgl,composite_bgl,tex_sampler,nearest,shadow_sampler,gbuf,hiz,hdr,ssr,ssao_tex,ssgi_tex,ssgi_a,ssgi_b,ssgi_denoised,ssgi_history:false,bloom_a,bloom_b,taa_a,taa_b,taa_history:false,shadow_map,shadow_bg,shadow_ub,env_view,light_bg,light_ub,hiz_bgs,depth_hiz_bg,ssr_bg,ssr_ub,composite_bg,composite_ub,taa_bg_a,taa_bg_b,taa_ub,ssao_bg,ssao_ub,ssgi_bg,ssgi_ub,ssgi_temporal_bg_a,ssgi_temporal_bg_b,ssgi_temporal_ub,ssgi_denoise_bg,ssgi_denoise_ub,bloom_threshold_bg,bloom_blur_h_bg,bloom_blur_v_bg,bloom_ub,fxaa_bg,fxaa_ub,primitives,shadow_bgs,cam_target:Vec3::new(0.0,1.2,0.0),cam_r:12.0,cam_theta:0.8,cam_phi:1.1,dragging:false,panning:false,last_mouse:(0.0,0.0),frames:0,fps_timer:Instant::now(),fps:0.0,frame_index:0,prev_vp:Mat4::IDENTITY,cfg:Cinematic::default() });
+        self.state = Some(GpuState{ window,surface,device,queue,config,gbuf_pipeline,light_pipeline,hiz_pipeline,depth_hiz_pipeline:depth_hiz_p,ssr_pipeline,composite_pipeline,shadow_pipeline,shadow_bgl,taa_pipeline,taa_bgl,ssao_pipeline,ssao_bgl,ssgi_pipeline,ssgi_bgl,ssgi_temporal_pipeline,ssgi_temporal_bgl,ssgi_denoise_pipeline,ssgi_denoise_bgl,add_blend_pipeline,add_blend_bgl,transp_pipeline,transp_bgl,bloom_threshold_pipeline,bloom_blur_pipeline,bloom_bgl,bloom_blur_bgl,fxaa_pipeline,fxaa_bgl,blit_pipeline,blit_bgl,gbuf_bgl,light_bgl,hiz_bgl,depth_hiz_bgl,ssr_bgl,composite_bgl,tex_sampler,nearest,shadow_sampler,gbuf,hiz,hdr,ssr,ssao_tex,ssgi_tex,ssgi_a,ssgi_b,ssgi_denoised,ssgi_history:false,bloom_a,bloom_b,taa_a,taa_b,taa_history:false,shadow_map,shadow_bg,shadow_ub,env_view,brdf_view,light_bg,light_ub,hiz_bgs,depth_hiz_bg,ssr_bg,ssr_ub,composite_bg,composite_ub,taa_bg_a,taa_bg_b,taa_ub,ssao_bg,ssao_ub,ssgi_bg,ssgi_ub,ssgi_temporal_bg_a,ssgi_temporal_bg_b,ssgi_temporal_ub,ssgi_denoise_bg,ssgi_denoise_ub,bloom_threshold_bg,bloom_blur_h_bg,bloom_blur_v_bg,bloom_ub,fxaa_bg,fxaa_ub,primitives,shadow_bgs,cam_target:Vec3::new(0.0,1.2,0.0),cam_r:12.0,cam_theta:0.8,cam_phi:1.1,dragging:false,panning:false,last_mouse:(0.0,0.0),frames:0,fps_timer:Instant::now(),fps:0.0,frame_index:0,prev_vp:Mat4::IDENTITY,cfg:Cinematic::default() });
     }
     fn window_event(&mut self, event_loop:&ActiveEventLoop, _id:WindowId, event:WindowEvent) {
         let Some(s)=self.state.as_mut() else { return };
@@ -1118,7 +1155,7 @@ impl ApplicationHandler for App {
                 s.bloom_a=make_rtv(&s.device,sz.width/2,sz.height/2,wgpu::TextureFormat::Rgba16Float);
                 s.bloom_b=make_rtv(&s.device,sz.width/2,sz.height/2,wgpu::TextureFormat::Rgba16Float);
                 s.taa_a=make_hdr(&s.device,sz.width,sz.height); s.taa_b=make_hdr(&s.device,sz.width,sz.height);
-                s.light_bg=s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.light_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.light_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.gbuf.normal)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&s.gbuf.albedo)},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.emissive)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&s.gbuf.depth)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::Sampler(&s.nearest)},wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::TextureView(&s.shadow_map)},wgpu::BindGroupEntry{binding:7,resource:wgpu::BindingResource::Sampler(&s.shadow_sampler)},wgpu::BindGroupEntry{binding:8,resource:wgpu::BindingResource::TextureView(&s.env_view)},wgpu::BindGroupEntry{binding:9,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
+                s.light_bg=s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.light_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.light_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.gbuf.normal)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&s.gbuf.albedo)},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.emissive)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&s.gbuf.depth)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::Sampler(&s.nearest)},wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::TextureView(&s.shadow_map)},wgpu::BindGroupEntry{binding:7,resource:wgpu::BindingResource::Sampler(&s.shadow_sampler)},wgpu::BindGroupEntry{binding:8,resource:wgpu::BindingResource::TextureView(&s.env_view)},wgpu::BindGroupEntry{binding:9,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)},wgpu::BindGroupEntry{binding:10,resource:wgpu::BindingResource::TextureView(&s.brdf_view)}]});
                 s.hiz_bgs=rebuild_hiz_bgs(&s.device,&s.hiz_bgl,&s.hiz,&s.gbuf.depth);
                 s.depth_hiz_bg=s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.depth_hiz_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&s.gbuf.depth)},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.hiz.views[0])}]});
                 s.ssr_bg=s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.ssr_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.ssr_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.gbuf.normal)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&s.gbuf.albedo)},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&s.gbuf.depth)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&s.hdr)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&s.hiz.views[0])},wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
