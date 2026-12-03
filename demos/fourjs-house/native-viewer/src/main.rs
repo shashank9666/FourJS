@@ -54,7 +54,7 @@ struct Settings {
     time_of_day: f32,
     vignette: f32, chromatic_aberration: f32, film_grain: f32, saturation: f32, contrast: f32,
 }
-impl Default for Settings { fn default()->Self{ Self{ ssr_enabled:true, ssr_strength:1.0, ssr_max_dist:25.0, ssao_enabled:true, ssao_radius:0.5, ssao_strength:1.0, bloom_enabled:true, bloom_threshold:1.0, bloom_strength:0.35, shadows_enabled:true, aa_mode:AaMode::Taa, exposure:1.0, sun_intensity:2.5, ambient_intensity:1.0, time_of_day:14.0, vignette:0.15, chromatic_aberration:0.003, film_grain:0.02, saturation:1.0, contrast:1.0 } } }
+impl Default for Settings { fn default()->Self{ Self{ ssr_enabled:true, ssr_strength:1.0, ssr_max_dist:25.0, ssao_enabled:true, ssao_radius:0.5, ssao_strength:1.0, bloom_enabled:true, bloom_threshold:1.0, bloom_strength:0.35, shadows_enabled:true, aa_mode:AaMode::Taa, exposure:1.0, sun_intensity:2.5, ambient_intensity:1.0, time_of_day:14.0, vignette:0.15, chromatic_aberration:0.003, film_grain:0.0, saturation:1.0, contrast:1.0 } } }
 
 struct GpuState {
     window: Arc<Window>, surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
@@ -908,9 +908,12 @@ fn render(s:&mut GpuState) {
     // egui
     let raw_input = s.egui_state.take_egui_input(&s.window);
     let full_output = s.egui_ctx.run(raw_input, |ctx| {
+        let mut reset_settings = false;
+        let mut reset_camera = false;
         egui::Window::new("FourJS Controls").default_pos([10.0,10.0]).show(ctx, |ui| {
             ui.label(format!("FPS: {:.1}", s.fps));
             ui.label(format!("Primitives: {}", s.primitives.len()));
+            ui.horizontal(|ui| { if ui.button("Reset settings").clicked() { reset_settings = true; } if ui.button("Reset camera").clicked() { reset_camera = true; } });
             ui.separator();
             ui.label("Environment");
             ui.add(egui::Slider::new(&mut s.settings.time_of_day, 0.0..=24.0).text("Time of day"));
@@ -946,7 +949,10 @@ fn render(s:&mut GpuState) {
                 ui.selectable_value(&mut s.settings.aa_mode, AaMode::Taa, "TAA");
             });
             ui.label("MSAA: N/A in deferred (use TAA/FXAA)");
+            ui.label("Tip: if image shakes, reduce Film grain or switch AA Off/FXAA.");
         });
+        if reset_settings { s.settings = Settings::default(); s.prev_vp = Mat4::IDENTITY; s.frame_index = 0; }
+        if reset_camera { s.cam_target = Vec3::new(0.0,1.2,0.0); s.cam_r = 12.0; s.cam_theta = 0.8; s.cam_phi = 1.1; s.prev_vp = Mat4::IDENTITY; s.frame_index = 0; }
     });
     s.egui_state.handle_platform_output(&s.window, full_output.platform_output);
     let tris = s.egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
