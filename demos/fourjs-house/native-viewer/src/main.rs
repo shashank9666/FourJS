@@ -88,11 +88,22 @@ struct U { viewProj: mat4x4<f32>, model: mat4x4<f32>, n0:vec4<f32>, n1:vec4<f32>
 @group(0) @binding(3) var nTex: texture_2d<f32>;
 @group(0) @binding(4) var mrTex: texture_2d<f32>;
 struct VSIn { @location(0) pos:vec3<f32>, @location(1) normal:vec3<f32>, @location(2) uv:vec2<f32> };
-struct VSOut { @builtin(position) clip:vec4<f32>, @location(0) normal:vec3<f32>, @location(1) uv:vec2<f32> };
-@vertex fn vs(v:VSIn)->VSOut { var o:VSOut; let wp=u.model*vec4<f32>(v.pos,1.0); o.clip=u.viewProj*wp; let nm=mat3x3<f32>(u.n0.xyz,u.n1.xyz,u.n2.xyz); o.normal=normalize(nm*v.normal); o.uv=v.uv; return o; }
+struct VSOut { @builtin(position) clip:vec4<f32>, @location(0) normal:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) wp:vec3<f32> };
+@vertex fn vs(v:VSIn)->VSOut { var o:VSOut; let wp=u.model*vec4<f32>(v.pos,1.0); o.clip=u.viewProj*wp; let nm=mat3x3<f32>(u.n0.xyz,u.n1.xyz,u.n2.xyz); o.normal=normalize(nm*v.normal); o.uv=v.uv; o.wp=wp.xyz; return o; }
 struct GOut { @location(0) n:vec4<f32>, @location(1) a:vec4<f32>, @location(2) e:vec4<f32> };
+fn perturbNormal(N:vec3<f32>, wp:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
+  let nMap = textureSample(nTex,samp,uv).xyz*2.0-1.0;
+  let dp1 = dpdx(wp); let dp2 = dpdy(wp);
+  let duv1 = dpdx(uv); let duv2 = dpdy(uv);
+  let dp2perp = cross(dp2,N); let dp1perp = cross(N,dp1);
+  let T = dp2perp*duv1.x + dp1perp*duv2.x;
+  let B = dp2perp*duv1.y + dp1perp*duv2.y;
+  let invmax = inverseSqrt(max(dot(T,T),dot(B,B))+0.000001);
+  return normalize(T*invmax*nMap.x + B*invmax*nMap.y + N*nMap.z);
+}
 @fragment fn fs(i:VSOut, @builtin(front_facing) front:bool)->GOut {
   var N=normalize(i.normal); if(!front){N=-N;}
+  N = perturbNormal(N, i.wp, i.uv);
   let bc=textureSample(bcTex,samp,i.uv); let mr=textureSample(mrTex,samp,i.uv);
   let albedo=bc.rgb*u.mat.rgb; let metallic=clamp(u.mat.a*mr.b,0.0,1.0); let rough=clamp(u.mat2.x*mr.g,0.04,1.0);
   var o:GOut; o.n=vec4<f32>(N*0.5+0.5, rough); o.a=vec4<f32>(albedo, metallic); o.e=vec4<f32>(u.mat2.yzw, 1.0); return o;
@@ -136,7 +147,16 @@ fn shadowFactor(world:vec3<f32>, N:vec3<f32>, L:vec3<f32>)->f32{
 @fragment fn fs(i:VSOut)->@location(0) vec4<f32> {
   let dim=vec2<i32>(textureDimensions(gD)); let c=vec2<i32>(i.uv*vec2<f32>(dim));
   let depth=textureLoad(gD,c,0);
-  if(depth>=1.0){ return vec4<f32>(0.55,0.67,0.82,1.0); }
+  if(depth>=1.0){
+    let farW = worldFromDepth(i.uv, 1.0);
+    let rd = normalize(farW - u.cam.xyz);
+    let t = clamp(rd.y*0.5+0.5, 0.0, 1.0);
+    let sky = mix(vec3<f32>(0.72,0.78,0.86), vec3<f32>(0.28,0.48,0.82), pow(t,0.65));
+    let sunD = normalize(u.sunDir.xyz);
+    let sun = pow(max(dot(rd,sunD),0.0), 180.0)*vec3<f32>(1.0,0.95,0.85)*6.0;
+    let haze = pow(max(dot(rd,sunD),0.0), 4.0)*vec3<f32>(0.9,0.7,0.5)*0.25;
+    return vec4<f32>(sky + sun + haze, 1.0);
+  }
   let nS=textureLoad(gN,c,0); let aS=textureLoad(gA,c,0); let eS=textureLoad(gE,c,0);
   let N=normalize(nS.xyz*2.0-1.0); let rough=nS.w; let albedo=aS.rgb; let met=aS.w; let emi=eS.rgb;
   let world=worldFromDepth(i.uv, depth);
@@ -210,10 +230,17 @@ fn project(p:vec3<f32>)->vec3<f32>{ let c=u.vp*vec4<f32>(p,1.0); let n=c.xyz/c.w
     }
     t += maxDist/f32(steps);
   }
-  if(!found){ return vec4<f32>(0.0,0.0,0.0,0.0); }
+  let skyT = clamp(R.y*0.5+0.5, 0.0, 1.0);
+  let skyCol = mix(vec3<f32>(0.62,0.66,0.72), vec3<f32>(0.28,0.48,0.82), pow(skyT,0.7));
+  if(!found){
+    let envFade = gloss*gloss * (0.25 + 0.75*met) * strength * 0.6;
+    return vec4<f32>(skyCol, clamp(envFade,0.0,0.5));
+  }
   let hitCol=textureSampleLevel(scene,samp,hitUv,0.0).rgb;
-  let fade = gloss*gloss * edgeFade(hitUv) * (1.0 - clamp(t/maxDist,0.0,1.0));
-  return vec4<f32>(hitCol, clamp(fade*(0.2+0.8*met)*strength,0.0,1.0));
+  let edge = edgeFade(hitUv) * (1.0 - clamp(t/maxDist,0.0,1.0));
+  let reflCol = mix(skyCol, hitCol, edge);
+  let fade = gloss*gloss * (0.35 + 0.65*met) * strength;
+  return vec4<f32>(reflCol, clamp(fade*mix(0.45,1.0,edge),0.0,0.85));
 }
 "# }
 
