@@ -2,6 +2,10 @@ import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { inflateSync } from 'node:zlib';
 import WGPUBackend from '../../src/renderers/wgpu/WGPUBackend.js';
+import { WGPUPostPipeline } from '../../src/renderers/wgpu/WGPUPost.js';
+import WGPUPhysicalCamera from '../../src/renderers/wgpu/WGPUPhysicalCamera.js';
+import { PostProcessVolume, PostProcessVolumeManager } from '../../src/renderers/wgpu/WGPUPostProcessVolume.js';
+import WGPUAtmosphere from '../../src/renderers/wgpu/WGPUAtmosphere.js';
 import { Matrix4 } from '../../src/math/Matrix4.js';
 import { Quaternion } from '../../src/math/Quaternion.js';
 import { Vector3 } from '../../src/math/Vector3.js';
@@ -628,12 +632,35 @@ const gpuBatches = model.batches.map( ( b ) => {
 
 const hdrTex = backend.createTexture( WIDTH, HEIGHT, 'rgba16float', 0x10 | 0x04 );
 const hdrView = hdrTex.createView();
+const atmoTex = backend.createTexture( WIDTH, HEIGHT, 'rgba16float', 0x10 | 0x04 );
+const atmoView = atmoTex.createView();
 const colorTex = backend.createTexture( WIDTH, HEIGHT, 'rgba8unorm', 0x10 | 0x01 );
 const depthTex = backend.createTexture( WIDTH, HEIGHT, 'depth24plus', 0x10 | 0x04 );
 const colorView = colorTex.createView();
 const depthView = depthTex.createView();
-const postBG = device.createTaaBindGroup( postPipe, hdrView, hdrView, depthView, hdrSampler, uniformBuffer );
 const readback = backend.createBuffer( WIDTH * HEIGHT * 4, 0x08 | 0x01 );
+
+// Wire UE5-realism Step 1 & Step 7 modules into photoreal-viewer
+const postPipeline = new WGPUPostPipeline( backend ).init( WIDTH, HEIGHT, 'rgba8unorm' );
+const atmosphere = new WGPUAtmosphere( backend ).init( 'rgba16float' );
+const physicalCamera = new WGPUPhysicalCamera( { fStop: 4.0, focalLength: 35.0, sensorHeight: 24.0, dofEnabled: false } );
+const ppVolumes = new PostProcessVolumeManager();
+ppVolumes.addVolume( new PostProcessVolume( {
+	unbound: true,
+	priority: 0,
+	settings: { bloomStrength: 0.15, vignette: 0.18, saturation: 1.08, contrast: 1.04 }
+} ) );
+ppVolumes.addVolume( new PostProcessVolume( {
+	unbound: false,
+	priority: 10,
+	blendRadius: Math.max( model.radius * 0.5, 2.0 ),
+	boxMin: [ model.center[ 0 ] - model.radius * 0.6, model.center[ 1 ] - model.radius * 0.6, model.center[ 2 ] - model.radius * 0.6 ],
+	boxMax: [ model.center[ 0 ] + model.radius * 0.6, model.center[ 1 ] + model.radius * 0.6, model.center[ 2 ] + model.radius * 0.6 ],
+	settings: { bloomStrength: 0.22, vignette: 0.22, highlightContrastScale: 0.72, shadowContrastScale: 0.85 }
+} ) );
+
+let frameCounter = 0;
+const _tonemapNames = [ 'aces', 'agx', 'reinhard', 'neutral' ];
 
 function renderFrame( params ) {
 	const r = Math.max( model.radius, 1.0 );
@@ -697,7 +724,43 @@ function renderFrame( params ) {
 		const b = gpuBatches[ i ];
 		enc.renderGeometry( hdrView, depthView, pipe, b.bg, b.vBuf, b.iBuf, b.count, i === 0 );
 	}
-	enc.renderFullscreen( colorView, postPipe, postBG );
+
+	const useAtmo = params.atmosphere !== false;
+	let postInputView = hdrView;
+	if ( useAtmo ) {
+		atmosphere.setSunAngles( params.sun_elevation ?? 22.0, params.sun_azimuth ?? - 75.0 );
+		atmosphere.sunIntensity = params.sun_intensity ?? 5.5;
+		atmosphere.fogDensity = params.fog_density ?? 0.004;
+		atmosphere.cloudCoverage = params.cloud_coverage ?? 0.35;
+		atmosphere.aerialPerspectiveStrength = params.aerial_perspective ?? 0.35;
+		atmosphere.encode( enc, { hdrView, depthView, outView: atmoView, invVP: invVp.elements } );
+		postInputView = atmoView;
+	}
+
+	const ppSettings = ppVolumes.evaluate( [ cx, cy, cz ], {
+		autoExposureEnabled: params.auto_exposure === true,
+		localExposureEnabled: params.local_exposure !== false,
+		dofEnabled: params.dof_enabled === true,
+		exposure: params.exposure ?? 1.05,
+		tonemap: _tonemapNames[ params.tonemap_mode ?? 0 ] || 'aces'
+	} );
+	physicalCamera.fStop = params.f_stop ?? 4.0;
+	physicalCamera.focusDistance = dist;
+	physicalCamera.dofEnabled = params.dof_enabled === true;
+
+	postPipeline.encode( enc, {
+		hdrView: postInputView,
+		depthView,
+		outView: colorView,
+		settings: ppSettings,
+		physicalCamera,
+		near,
+		far: Math.max( r * 20.0, 200.0 ),
+		dt: 1 / 60,
+		resetExposure: frameCounter === 0
+	} );
+	frameCounter ++;
+
 	enc.copyTextureToBuffer( colorTex, readback, WIDTH * 4 );
 	backend.submit( enc.finish() );
 }

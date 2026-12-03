@@ -22,6 +22,13 @@ struct RenderSettings {
     god_rays: f32,
     refraction: f32,
     move_speed: f32,
+    auto_exposure: bool,
+    local_exposure: bool,
+    dof_enabled: bool,
+    f_stop: f32,
+    atmosphere: bool,
+    fog_density: f32,
+    cloud_coverage: f32,
 }
 
 impl Default for RenderSettings {
@@ -37,6 +44,13 @@ impl Default for RenderSettings {
             god_rays: 0.65,
             refraction: 0.85,
             move_speed: 6.0,
+            auto_exposure: false,
+            local_exposure: true,
+            dof_enabled: false,
+            f_stop: 4.0,
+            atmosphere: true,
+            fog_density: 0.004,
+            cloud_coverage: 0.35,
         }
     }
 }
@@ -70,7 +84,7 @@ impl FourJsBridge {
 
     fn render_frame(&mut self, yaw: f32, pitch: f32, distance: f32, target: [f32; 3], s: &RenderSettings) -> &[u8] {
         let json = format!(
-            "{{\"yaw\":{},\"pitch\":{},\"distance\":{},\"tx\":{},\"ty\":{},\"tz\":{},\"sun_elevation\":{},\"sun_azimuth\":{},\"sun_intensity\":{},\"ibl_intensity\":{},\"sky_zenith\":{},\"exposure\":{},\"tonemap_mode\":{},\"god_rays\":{},\"refraction\":{}}}\n",
+            "{{\"yaw\":{},\"pitch\":{},\"distance\":{},\"tx\":{},\"ty\":{},\"tz\":{},\"sun_elevation\":{},\"sun_azimuth\":{},\"sun_intensity\":{},\"ibl_intensity\":{},\"sky_zenith\":{},\"exposure\":{},\"tonemap_mode\":{},\"god_rays\":{},\"refraction\":{},\"auto_exposure\":{},\"local_exposure\":{},\"dof_enabled\":{},\"f_stop\":{},\"atmosphere\":{},\"fog_density\":{},\"cloud_coverage\":{}}}\n",
             yaw,
             pitch,
             distance,
@@ -85,7 +99,14 @@ impl FourJsBridge {
             s.exposure,
             s.tonemap_mode,
             s.god_rays,
-            s.refraction
+            s.refraction,
+            s.auto_exposure,
+            s.local_exposure,
+            s.dof_enabled,
+            s.f_stop,
+            s.atmosphere,
+            s.fog_density,
+            s.cloud_coverage
         );
         self.stdin.write_all(json.as_bytes()).unwrap();
         self.stdin.flush().unwrap();
@@ -308,7 +329,21 @@ impl ViewerState {
                         ui.selectable_value(&mut self.settings.tonemap_mode, 0, "ACES");
                         ui.selectable_value(&mut self.settings.tonemap_mode, 1, "AgX");
                         ui.selectable_value(&mut self.settings.tonemap_mode, 2, "Reinhard");
+                        ui.selectable_value(&mut self.settings.tonemap_mode, 3, "Neutral");
                     });
+                    ui.separator();
+                    ui.label("FourJS UE5 Pipeline");
+                    ui.checkbox(&mut self.settings.auto_exposure, "Auto Exposure (Histogram)");
+                    ui.checkbox(&mut self.settings.local_exposure, "Local Exposure");
+                    ui.checkbox(&mut self.settings.dof_enabled, "Physical DOF");
+                    if self.settings.dof_enabled {
+                        ui.add(egui::Slider::new(&mut self.settings.f_stop, 1.4..=16.0).text("f-stop"));
+                    }
+                    ui.checkbox(&mut self.settings.atmosphere, "SkyAtmosphere & Fog");
+                    if self.settings.atmosphere {
+                        ui.add(egui::Slider::new(&mut self.settings.fog_density, 0.0..=0.05).text("Fog Density"));
+                        ui.add(egui::Slider::new(&mut self.settings.cloud_coverage, 0.0..=0.8).text("Cloud Coverage"));
+                    }
                     ui.separator();
                     ui.add(
                         egui::Slider::new(&mut self.settings.god_rays, 0.0..=1.5).text("God Rays"),

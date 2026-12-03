@@ -238,6 +238,140 @@ class WGPUBackend extends WebGPUBackend {
 
 	}
 
+	// --- Step 1: Auto Exposure & Post-Process Pipeline ---
+
+	createAutoExposureHistogramPipeline( shader, entry = 'main' ) {
+
+		return this.wgpuDevice.createAutoExposureHistogramPipeline( shader, entry );
+
+	}
+
+	createAutoExposureHistogramBindGroup( pipeline, params, hdrView, histogram ) {
+
+		return this.wgpuDevice.createAutoExposureHistogramBindGroup( pipeline, params, hdrView, histogram );
+
+	}
+
+	createAutoExposureAdaptPipeline( shader, entry = 'main' ) {
+
+		return this.wgpuDevice.createAutoExposureAdaptPipeline( shader, entry );
+
+	}
+
+	createAutoExposureAdaptBindGroup( pipeline, params, histogram, exposure ) {
+
+		return this.wgpuDevice.createAutoExposureAdaptBindGroup( pipeline, params, histogram, exposure );
+
+	}
+
+	createPostProcessPipeline( shader, vertexEntry = 'vs', fragmentEntry = 'fs', targetFormat = 'rgba8unorm' ) {
+
+		return this.wgpuDevice.createPostProcessPipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createPostProcessBindGroup( pipeline, params, hdrView, auxView, depthView, exposure, sampler ) {
+
+		return this.wgpuDevice.createPostProcessBindGroup( pipeline, params, hdrView, auxView, depthView, exposure, sampler );
+
+	}
+
+	// --- Step 2: Temporal Super Resolution (TSR) ---
+
+	createTSRPipeline( shader, vertexEntry = 'vs', fragmentEntry = 'fs', targetFormat = 'rgba16float' ) {
+
+		return this.wgpuDevice.createTsrPipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createTSRBindGroup( pipeline, params, currentView, historyView, depthView, prevDepthView, velocityView, sampler ) {
+
+		return this.wgpuDevice.createTsrBindGroup( pipeline, params, currentView, historyView, depthView, prevDepthView, velocityView, sampler );
+
+	}
+
+	// --- Step 3: Lumen-lite (Surface/Radiance Cache, Propagate, Hybrid Gather) ---
+
+	createLumenInjectPipeline( shader, entry = 'main' ) {
+
+		return this.wgpuDevice.createLumenInjectPipeline( shader, entry );
+
+	}
+
+	createLumenInjectBindGroup( pipeline, params, hdrView, emissiveView, albedoView, normalView, depthView, radianceCache ) {
+
+		return this.wgpuDevice.createLumenInjectBindGroup( pipeline, params, hdrView, emissiveView, albedoView, normalView, depthView, radianceCache );
+
+	}
+
+	createLumenPropagatePipeline( shader, entry = 'main' ) {
+
+		return this.wgpuDevice.createLumenPropagatePipeline( shader, entry );
+
+	}
+
+	createLumenPropagateBindGroup( pipeline, params, cacheSrc, cacheDst ) {
+
+		return this.wgpuDevice.createLumenPropagateBindGroup( pipeline, params, cacheSrc, cacheDst );
+
+	}
+
+	createLumenGatherPipeline( shader, vertexEntry = 'vs', fragmentEntry = 'fs', targetFormat = 'rgba16float' ) {
+
+		return this.wgpuDevice.createLumenGatherPipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createLumenGatherBindGroup( pipeline, params, hdrView, normalView, albedoView, depthView, radianceCache, sampler ) {
+
+		return this.wgpuDevice.createLumenGatherBindGroup( pipeline, params, hdrView, normalView, albedoView, depthView, radianceCache, sampler );
+
+	}
+
+	// --- Step 4 & 5: VSM, MegaLights, Hardware/Software BVH Ray Tracing & PathTracer ---
+
+	hasHardwareRayTracing() {
+
+		return this.wgpuDevice.hasHardwareRayTracing();
+
+	}
+
+	createVSMMarkPipeline( shader, entry = 'main' ) {
+
+		return this.wgpuDevice.createVsmMarkPipeline( shader, entry );
+
+	}
+
+	createVSMMarkBindGroup( pipeline, params, depthView, pageTable, statsBuf ) {
+
+		return this.wgpuDevice.createVsmMarkBindGroup( pipeline, params, depthView, pageTable, statsBuf );
+
+	}
+
+	createStorageComputePipeline( shader, entry = 'main' ) {
+
+		return this.wgpuDevice.createStorageComputePipeline( shader, entry );
+
+	}
+
+	createStorageComputeBindGroup( pipeline, params, inA, inB, outA, outB ) {
+
+		return this.wgpuDevice.createStorageComputeBindGroup( pipeline, params, inA, inB, outA, outB );
+
+	}
+
+	createDeferredFXPipeline( shader, vertexEntry = 'vs', fragmentEntry = 'fs', targetFormat = 'rgba16float' ) {
+
+		return this.wgpuDevice.createDeferredFxPipeline( shader, vertexEntry, fragmentEntry, targetFormat );
+
+	}
+
+	createDeferredFXBindGroup( pipeline, params, texA, texB, depthView, bufA, bufB, sampler ) {
+
+		return this.wgpuDevice.createDeferredFxBindGroup( pipeline, params, texA, texB, depthView, bufA, bufB, sampler );
+
+	}
+
 	_loadNativeAddon() {
 
 		try {
