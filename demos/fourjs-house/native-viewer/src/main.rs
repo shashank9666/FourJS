@@ -838,7 +838,7 @@ fn render(s:&mut GpuState) {
     // SSAO
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("ssao"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.ssao_tex,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::WHITE),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
-        pass.set_pipeline(&s.ssao_pipeline); pass.set_bind_group(0,&s.ssao_bg,&[]); pass.draw(0..3,0..1);
+        if s.settings.ssao_enabled { pass.set_pipeline(&s.ssao_pipeline); pass.set_bind_group(0,&s.ssao_bg,&[]); pass.draw(0..3,0..1); }
     }
     // Lighting -> HDR
     {
@@ -852,19 +852,28 @@ fn render(s:&mut GpuState) {
     }
     // TAA
     let taa_out_is_a = !s.taa_history;
-    let (taa_bg, taa_out) = if taa_out_is_a { (&s.taa_bg_a, &s.taa_a) } else { (&s.taa_bg_b, &s.taa_b) };
-    {
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("taa"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:taa_out,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
+    let (taa_bg, taa_out_tex) = if taa_out_is_a { (&s.taa_bg_a, &s.taa_a) } else { (&s.taa_bg_b, &s.taa_b) };
+    let post_hdr: &wgpu::TextureView = if s.settings.aa_mode==AaMode::Taa {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("taa"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:taa_out_tex,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
         pass.set_pipeline(&s.taa_pipeline); pass.set_bind_group(0,taa_bg,&[]); pass.draw(0..3,0..1);
-    }
-    let post_hdr = if s.settings.aa_mode==AaMode::Taa { taa_out } else { &s.hdr };
+        taa_out_tex
+    } else { &s.hdr };
     // Bloom
-    let bloom_u2 = BloomUniforms { params:[s.settings.bloom_threshold, s.settings.bloom_strength, 1.0/(s.config.width.max(1)/2) as f32, 0.0] };
-    s.queue.write_buffer(&s.bloom_ub, 0, bytemuck::bytes_of(&bloom_u2));
-    let bloom_t_bg = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.bloom_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.bloom_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(post_hdr)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
-    {
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("bloom_t"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.bloom_a,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
-        pass.set_pipeline(&s.bloom_threshold_pipeline); pass.set_bind_group(0,&bloom_t_bg,&[]); pass.draw(0..3,0..1);
+    if s.settings.bloom_enabled {
+        let bloom_u2 = BloomUniforms { params:[s.settings.bloom_threshold, s.settings.bloom_strength, 1.0/(s.config.width.max(1)/2) as f32, 0.0] };
+        s.queue.write_buffer(&s.bloom_ub, 0, bytemuck::bytes_of(&bloom_u2));
+        let bloom_t_bg = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.bloom_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.bloom_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(post_hdr)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
+        { let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("bloom_t"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.bloom_a,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None}); pass.set_pipeline(&s.bloom_threshold_pipeline); pass.set_bind_group(0,&bloom_t_bg,&[]); pass.draw(0..3,0..1); }
+        let bloom_u_h = BloomUniforms { params:[s.settings.bloom_threshold, s.settings.bloom_strength, 1.0/(s.config.width.max(1)/2) as f32, 0.0] };
+        s.queue.write_buffer(&s.bloom_ub, 0, bytemuck::bytes_of(&bloom_u_h));
+        let bloom_h_bg = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.bloom_blur_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.bloom_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.bloom_a)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
+        { let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("bloom_h"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.bloom_b,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None}); pass.set_pipeline(&s.bloom_blur_pipeline); pass.set_bind_group(0,&bloom_h_bg,&[]); pass.draw(0..3,0..1); }
+        let bloom_u_v = BloomUniforms { params:[s.settings.bloom_threshold, s.settings.bloom_strength, 0.0, 1.0/(s.config.height.max(1)/2) as f32] };
+        s.queue.write_buffer(&s.bloom_ub, 0, bytemuck::bytes_of(&bloom_u_v));
+        let bloom_v_bg = s.device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&s.bloom_blur_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:s.bloom_ub.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&s.bloom_b)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&s.tex_sampler)}]});
+        { let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("bloom_v"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.bloom_a,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None}); pass.set_pipeline(&s.bloom_blur_pipeline); pass.set_bind_group(0,&bloom_v_bg,&[]); pass.draw(0..3,0..1); }
+    } else {
+        let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("bloom_off"), color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&s.bloom_a,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})], depth_stencil_attachment:None, timestamp_writes:None, occlusion_query_set:None});
     }
 
 
@@ -913,7 +922,7 @@ fn render(s:&mut GpuState) {
         egui::Window::new("FourJS Controls").default_pos([10.0,10.0]).show(ctx, |ui| {
             ui.label(format!("FPS: {:.1}", s.fps));
             ui.label(format!("Primitives: {}", s.primitives.len()));
-            ui.horizontal(|ui| { if ui.button("Reset settings").clicked() { reset_settings = true; } if ui.button("Reset camera").clicked() { reset_camera = true; } });
+            ui.horizontal(|ui| { if ui.button("Reset settings").clicked() { reset_settings = true; } if ui.button("Reset camera").clicked() { reset_camera = true; } if ui.button("All post OFF").clicked() { s.settings.ssr_enabled=false; s.settings.ssao_enabled=false; s.settings.bloom_enabled=false; s.settings.shadows_enabled=false; s.settings.aa_mode=AaMode::Off; s.settings.vignette=0.0; s.settings.chromatic_aberration=0.0; s.settings.film_grain=0.0; s.settings.saturation=1.0; s.settings.contrast=1.0; s.prev_vp=Mat4::IDENTITY; s.frame_index=0; } });
             ui.separator();
             ui.label("Environment");
             ui.add(egui::Slider::new(&mut s.settings.time_of_day, 0.0..=24.0).text("Time of day"));
