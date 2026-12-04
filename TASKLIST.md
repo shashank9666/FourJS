@@ -543,11 +543,11 @@ These are **not** missing tasks. They are the current baseline to build on. Ever
 
 **Current baseline:** `toneMapping`, `toneMappingExposure`, `RenderOutputNode`, `DepthOfFieldNode`, `BokehPass`, `ExposureShader`, FourJS `physicalExposure`/`ev100`, `Fog`. **No auto exposure, no local exposure, no post-process volumes, no physical camera full, no `AAM_TSR`.**
 
-- [x] **2.8.1 Physical camera** (native `wgpu` complete: `WGPUPhysicalCamera` with f-stop, aperture, sensor size, focal length, shutter speed, ISO, EV compensation, DOF CoC coupling; WebGPU/TSL parity pending).
-- [x] **2.8.2 `AutoExposure`** (native `wgpu` complete: 256-bin GPU histogram + temporal eye adaptation with min/max/speedUp/speedDown/percentile trim in `WGPUPost.js`; WebGPU/TSL parity pending).
-- [x] **2.8.3 `LocalExposure`** (native `wgpu` complete: bilateral log-luminance base/detail separation + highlight/shadow contrast scales in `WGPUPost.js`; WebGPU/TSL parity pending).
-- [x] **2.8.4 `PostProcessVolume`** (native `wgpu` complete: `PostProcessVolume` & `PostProcessVolumeManager` with unbound/bounded boxes, priority, blendWeight, blendRadius, overrides in `WGPUPostProcessVolume.js`; WebGPU/TSL parity pending).
-- [x] **2.8.5 Post-process materials** (native `wgpu` complete: `postProcessMaterials` hook on `PostProcessVolume` evaluated/blended by `PostProcessVolumeManager`; WebGPU/TSL parity pending).
+- [x] **2.8.1 Physical camera** (native `wgpu`: `WGPUPhysicalCamera`; WebGPU/TSL: `examples/jsm/cameras/PhysicalCamera.js`).
+- [x] **2.8.2 `AutoExposure`** (native `wgpu`: `WGPUPost.js` histogram + adaptation; WebGPU/TSL: `examples/jsm/tsl/display/AutoExposureNode.js`).
+- [x] **2.8.3 `LocalExposure`** (native `wgpu`: `WGPUPost.js`; WebGPU/TSL: `examples/jsm/tsl/display/LocalExposureNode.js`).
+- [x] **2.8.4 `PostProcessVolume`** (native `wgpu`: `WGPUPostProcessVolume.js`; WebGPU/TSL: `examples/jsm/postprocessing/PostProcessVolume.js`).
+- [x] **2.8.5 Post-process materials** (`postProcessMaterials` hook on `PostProcessVolume` in both native `wgpu` and WebGPU/TSL).
 - [x] **2.8.6 Tone mapping + color management** (native `wgpu` complete: `RENDER_OUTPUT_WGSL` supports None/Linear/Reinhard/Cineon/ACES/AgX/Neutral + grading + sRGB).
 - [x] **2.8.7 Keep `ExposureShader`, `RenderOutputNode`, `DepthOfFieldNode`, `BloomNode`, etc.**
 - [x] **2.8.8 Verification** (`test/validate-step1-post.mjs` verified on Quadro P1000 Vulkan: PhysicalCamera, PostProcessVolume blending, GPU AutoExposure, LocalExposure A/B, Physical DOF A/B, ToneMapping A/B).

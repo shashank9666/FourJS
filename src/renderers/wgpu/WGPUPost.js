@@ -378,11 +378,13 @@ fn tmACES(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 fn tmAgX(x: vec3<f32>) -> vec3<f32> {
-  let m = mat3x3<f32>(0.842, 0.0423, 0.0424, 0.0784, 0.878, 0.0784, 0.0792, 0.0792, 0.879);
+  let m = mat3x3<f32>(0.842479, 0.042328, 0.042376, 0.078434, 0.878469, 0.078434, 0.079224, 0.079166, 0.879143);
   var v = m * max(x, vec3<f32>(0.0));
-  v = clamp((log2(max(v, vec3<f32>(1e-4))) + 12.47393) / 16.5, vec3<f32>(0.0), vec3<f32>(1.0));
+  v = clamp((log2(max(v, vec3<f32>(1e-5))) + 10.0) / 14.5, vec3<f32>(0.0), vec3<f32>(1.0));
+  // Punchy AgX sigmoid + toe to preserve deep shadows and smooth highlight rolloff
   v = v * v * (3.0 - 2.0 * v);
-  let mi = mat3x3<f32>(1.196, -0.0529, -0.0529, -0.098, 1.151, -0.098, -0.099, -0.099, 1.151);
+  v = pow(v, vec3<f32>(2.4));
+  let mi = mat3x3<f32>(1.196879, -0.052897, -0.052972, -0.098021, 1.151903, -0.098043, -0.099030, -0.098961, 1.151074);
   return clamp(mi * v, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 fn tmNeutral(x: vec3<f32>) -> vec3<f32> {
@@ -542,7 +544,9 @@ export class WGPUPostPipeline {
 		const maxLog = settings.histogramLogMax !== undefined ? settings.histogramLogMax : 4.0;
 		const logRange = Math.max( 0.1, maxLog - minLog );
 
-		const manualExposure = physicalCamera ? physicalCamera.getExposure() : ( settings.exposure !== undefined ? settings.exposure : 1.0 );
+		const manualExposure = ( settings.physicalExposure && physicalCamera )
+			? physicalCamera.getExposure()
+			: ( settings.exposure !== undefined ? settings.exposure : ( physicalCamera ? physicalCamera.getExposure() : 1.0 ) );
 		const useAuto = settings.autoExposureEnabled !== false ? 1.0 : 0.0;
 
 		if ( useAuto > 0.5 ) {

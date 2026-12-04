@@ -34,22 +34,22 @@ struct RenderSettings {
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
-            sun_elevation: 22.0,
-            sun_azimuth: -75.0,
-            sun_intensity: 5.5,
-            ibl_intensity: 0.80,
+            sun_elevation: 28.0,
+            sun_azimuth: -132.0,
+            sun_intensity: 6.5,
+            ibl_intensity: 0.90,
             sky_zenith: 1.0,
             exposure: 1.05,
-            tonemap_mode: 0,
-            god_rays: 0.65,
+            tonemap_mode: 1,
+            god_rays: 0.55,
             refraction: 0.85,
             move_speed: 6.0,
             auto_exposure: false,
-            local_exposure: true,
+            local_exposure: false,
             dof_enabled: false,
             f_stop: 4.0,
             atmosphere: true,
-            fog_density: 0.004,
+            fog_density: 0.0,
             cloud_coverage: 0.35,
         }
     }

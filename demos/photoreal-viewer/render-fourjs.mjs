@@ -78,7 +78,8 @@ await backend.init();
 const device = backend.wgpuDevice;
 
 // ---------------------------------------------------------------------------
-// Minimal GLB Loader (parses Walnut_Kitchen_Sketchfab.glb)
+// GLB Loader: preserves cabinet panels, garden backdrops, emissive textures,
+// and extracts real architectural light fixture positions.
 // ---------------------------------------------------------------------------
 function loadGLB( filePath ) {
 	const buf = readFileSync( filePath );
@@ -103,7 +104,6 @@ function loadGLB( filePath ) {
 		return new Float32Array( ab );
 	}
 
-	// Decode embedded PNG images
 	const textures = [];
 	for ( const tex of gltf.textures ?? [] ) {
 		const img = gltf.images[ tex.source ];
@@ -117,7 +117,8 @@ function loadGLB( filePath ) {
 		}
 	}
 
-	const batches = new Map(); // matKey -> { texIdx, col, rough, metal, vertices: [], indices: [] }
+	const batches = new Map();
+	const interiorLights = [];
 	let minX = Infinity, minY = Infinity, minZ = Infinity;
 	let maxX = - Infinity, maxY = - Infinity, maxZ = - Infinity;
 
@@ -137,8 +138,18 @@ function loadGLB( filePath ) {
 			);
 		}
 		const world = new Matrix4().multiplyMatrices( parentMat, local );
+		const nodeName = node.name || '';
 
-		if ( node.name && /backdrop|studio|panel/i.test( node.name ) ) return;
+		// Record real architectural light fixtures from the GLB
+		if ( /Ceiling_Downlight_Lens/i.test( nodeName ) ) {
+			const wp = new Vector3().setFromMatrixPosition( world );
+			interiorLights.push( { pos: [ wp.x, wp.y - 0.08, wp.z ], range: 5.5, color: [ 1.0, 0.87, 0.72 ], intensity: 2.2, spotDown: 1.0 } );
+		} else if ( /Range_Hood_Underlight_Lens/i.test( nodeName ) ) {
+			const wp = new Vector3().setFromMatrixPosition( world );
+			interiorLights.push( { pos: [ wp.x, wp.y - 0.05, wp.z ], range: 3.5, color: [ 1.0, 0.90, 0.76 ], intensity: 2.6, spotDown: 1.0 } );
+		}
+
+		// Skip only translucent glazing panes so exterior gardens & interior views stay crisp
 		if ( node.mesh !== undefined ) {
 			const mesh = gltf.meshes[ node.mesh ];
 			for ( const prim of mesh.primitives ) {
@@ -147,29 +158,49 @@ function loadGLB( filePath ) {
 				const uv = prim.attributes.TEXCOORD_0 !== undefined ? getAccessor( prim.attributes.TEXCOORD_0 ) : null;
 				const matIdx = prim.material ?? - 1;
 				const mat = matIdx >= 0 ? gltf.materials[ matIdx ] : null;
-				const isGlass = ( mat?.name && /glass|pane|sheet|blind/i.test( mat.name ) ) || mat?.alphaMode === 'BLEND';
+				const matName = mat?.name || '';
+				const isGlass = /glass/i.test( matName ) || mat?.alphaMode === 'BLEND';
 				if ( isGlass ) continue;
+
 				const pbr = mat?.pbrMetallicRoughness ?? {};
 				const texIdx = pbr.baseColorTexture?.index ?? - 1;
-				const col = pbr.baseColorFactor ?? ( texIdx >= 0 ? [ 1.0, 1.0, 1.0, 1.0 ] : [ 0.72, 0.58, 0.44, 1.0 ] );
+				const emiTexIdx = mat?.emissiveTexture?.index ?? - 1;
+				const isBackdrop = /backdrop|garden/i.test( nodeName ) || /garden/i.test( matName );
+				const isLampLens = /lens|bulb|emissive/i.test( nodeName ) || /lens|display/i.test( matName );
+
+				const col = isBackdrop ? [ 0.0, 0.0, 0.0, 1.0 ] : ( pbr.baseColorFactor ?? ( texIdx >= 0 ? [ 1.0, 1.0, 1.0, 1.0 ] : [ 0.72, 0.58, 0.44, 1.0 ] ) );
 				const rough = pbr.roughnessFactor ?? 0.45;
 				const metal = pbr.metallicFactor ?? 0.0;
+				let emi = mat?.emissiveFactor ? [ mat.emissiveFactor[ 0 ], mat.emissiveFactor[ 1 ], mat.emissiveFactor[ 2 ] ] : [ 0, 0, 0 ];
+				if ( isBackdrop ) emi = [ 1.15, 1.20, 1.10 ];
+				else if ( isLampLens ) emi = [ 5.0, 4.0, 2.8 ];
 
-				if ( ! batches.has( matIdx ) ) {
-					const isGlass = ( mat?.name && /glass/i.test( mat.name ) ) || mat?.alphaMode === 'BLEND';
-					batches.set( matIdx, { texIdx, col, rough, metal, castShadow: ! isGlass, vertices: [], indices: [] } );
+				const batchKey = `${matIdx}:${isBackdrop ? 1 : 0}:${isLampLens ? 1 : 0}`;
+				if ( ! batches.has( batchKey ) ) {
+					batches.set( batchKey, {
+						texIdx,
+						emiTexIdx,
+						emi,
+						col,
+						rough,
+						metal,
+						castShadow: ! isBackdrop,
+						vertices: [],
+						indices: []
+					} );
 				}
-				const batch = batches.get( matIdx );
+				const batch = batches.get( batchKey );
 
-				// 8 floats per vertex: pos(3), norm(3), uv(2)
 				const base = batch.vertices.length / 8;
 				const v = new Vector3();
 				const n = new Vector3();
 				for ( let i = 0; i < pos.length; i += 3 ) {
 					v.set( pos[ i ], pos[ i + 1 ], pos[ i + 2 ] ).applyMatrix4( world );
 					if ( Number.isFinite( v.x ) && Number.isFinite( v.y ) && Number.isFinite( v.z ) ) {
-						minX = Math.min( minX, v.x ); minY = Math.min( minY, v.y ); minZ = Math.min( minZ, v.z );
-						maxX = Math.max( maxX, v.x ); maxY = Math.max( maxY, v.y ); maxZ = Math.max( maxZ, v.z );
+						if ( ! isBackdrop ) {
+							minX = Math.min( minX, v.x ); minY = Math.min( minY, v.y ); minZ = Math.min( minZ, v.z );
+							maxX = Math.max( maxX, v.x ); maxY = Math.max( maxY, v.y ); maxZ = Math.max( maxZ, v.z );
+						}
 					} else {
 						v.set( 0, 0, 0 );
 					}
@@ -193,6 +224,12 @@ function loadGLB( filePath ) {
 	const scene = gltf.scenes[ gltf.scene ?? 0 ];
 	for ( const n of scene.nodes ?? [] ) traverse( n, new Matrix4() );
 
+	// Add 2 daylight window portal lights (Rear Window & Left Window)
+	interiorLights.push(
+		{ pos: [ 0.55, 2.1, - 3.15 ], range: 9.0, color: [ 0.82, 0.90, 1.0 ], intensity: 5.5, spotDown: 0.0 },
+		{ pos: [ - 2.70, 2.2, - 2.03 ], range: 9.0, color: [ 0.85, 0.91, 1.0 ], intensity: 5.0, spotDown: 0.0 }
+	);
+
 	const cx = Number.isFinite( minX + maxX ) ? ( minX + maxX ) * 0.5 : 0.0;
 	const cy = Number.isFinite( minY + maxY ) ? ( minY + maxY ) * 0.5 : 1.2;
 	const cz = Number.isFinite( minZ + maxZ ) ? ( minZ + maxZ ) * 0.5 : 0.0;
@@ -201,6 +238,8 @@ function loadGLB( filePath ) {
 	for ( const b of batches.values() ) {
 		batchList.push( {
 			texIdx: b.texIdx,
+			emiTexIdx: b.emiTexIdx,
+			emi: b.emi,
 			col: b.col,
 			rough: b.rough,
 			metal: b.metal,
@@ -212,6 +251,7 @@ function loadGLB( filePath ) {
 	return {
 		batches: batchList,
 		textures,
+		interiorLights: interiorLights.slice( 0, 16 ),
 		center: [ cx, cy, cz ],
 		radius: Number.isFinite( rad ) && rad > 0.01 ? rad : 5.0,
 	};
@@ -220,7 +260,7 @@ function loadGLB( filePath ) {
 const model = loadGLB( 'walnut-kitchen-stage/source/Walnut_Kitchen_Sketchfab.glb' );
 const totalVerts = model.batches.reduce( ( s, b ) => s + b.vertices.length / 8, 0 );
 const totalTris = model.batches.reduce( ( s, b ) => s + b.indices.length / 3, 0 );
-console.error( 'GLB loaded:', { batches: model.batches.length, textures: model.textures.length, verts: totalVerts, tris: totalTris, center: model.center, radius: model.radius } );
+console.error( 'GLB loaded:', { batches: model.batches.length, textures: model.textures.length, lights: model.interiorLights.length, verts: totalVerts, tris: totalTris, center: model.center, radius: model.radius } );
 
 const shaderCode = /* wgsl */`
 struct Uniforms {
@@ -229,17 +269,19 @@ struct Uniforms {
   cameraPos: vec4<f32>,
   sunDir: vec4<f32>,
   sunColor: vec4<f32>,
-  iblParams: vec4<f32>, // x = ibl_intensity, y = sky_zenith, z = exposure, w = tonemap_mode
-  extra: vec4<f32>,     // x = god_rays, y = bloom_strength, z = contrast, w = saturation
-  matColor: vec4<f32>,  // rgb = baseColorFactor, a = roughness
-  matParams: vec4<f32>, // x = metallic
+  iblParams: vec4<f32>,   // x = ibl_intensity, y = sky_zenith, z = lightCount, w = 0
+  extra: vec4<f32>,       // x = god_rays, y = bloom_strength, z = contrast, w = saturation
+  matColor: vec4<f32>,    // rgb = baseColorFactor, a = roughness
+  matParams: vec4<f32>,   // x = metallic, y = hasEmiTex, z = 0, w = 0
+  matEmissive: vec4<f32>, // rgb = emissiveFactor, w = 0
+  pointLights: array<vec4<f32>, 32>, // pairs: [pos.xyz, range], [color.rgb, intensity*sign(spotDown? -1 : 1)]
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var baseColorTex: texture_2d<f32>;
 @group(0) @binding(2) var texSampler: sampler;
 @group(0) @binding(3) var normalTex: texture_2d<f32>;
-@group(0) @binding(4) var mrTex: texture_2d<f32>;
+@group(0) @binding(4) var emissiveTex: texture_2d<f32>;
 @group(0) @binding(5) var shadowMap: texture_depth_2d;
 @group(0) @binding(6) var shadowSampler: sampler_comparison;
 
@@ -283,14 +325,14 @@ fn sample_env(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
   let d = normalize(dir);
   let sun_dir = normalize(u.sunDir.xyz);
   let up = d.y;
-  let horizon = vec3<f32>(0.68, 0.76, 0.86);
-  let zenith = vec3<f32>(0.20, 0.36, 0.68) * u.iblParams.y;
-  let ground = vec3<f32>(0.24, 0.20, 0.16);
-  var env = mix(horizon, zenith, pow(max(up, 0.0), 0.6));
-  if (up < 0.0) { env = mix(horizon * 0.50, ground, clamp(-up * 2.5, 0.0, 1.0)); }
+  let warm_room = vec3<f32>(0.55, 0.44, 0.34);
+  let ceiling_bounce = vec3<f32>(0.72, 0.66, 0.58);
+  let floor_bounce = vec3<f32>(0.28, 0.21, 0.16);
+  var env = mix(warm_room, ceiling_bounce, pow(max(up, 0.0), 0.65));
+  if (up < 0.0) { env = mix(warm_room * 0.6, floor_bounce, clamp(-up * 2.0, 0.0, 1.0)); }
   let sun_dot = max(dot(d, sun_dir), 0.0);
-  let sharp = mix(256.0, 8.0, roughness * roughness);
-  env += u.sunColor.rgb * pow(sun_dot, sharp) * u.sunColor.w * 0.35;
+  let sharp = mix(128.0, 8.0, roughness * roughness);
+  env += u.sunColor.rgb * pow(sun_dot, sharp) * u.sunColor.w * 0.25;
   return env * u.iblParams.x;
 }
 
@@ -326,8 +368,8 @@ fn calc_shadow(world: vec3<f32>, n_dot_l: f32) -> f32 {
   let proj = lp.xyz / lp.w;
   let uv = proj.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || proj.z > 1.0) { return 1.0; }
-  let bias = max(0.0012 * (1.0 - n_dot_l), 0.0003);
-  let spread = 2.0 / 2048.0;
+  let bias = max(0.0014 * (1.0 - n_dot_l), 0.0003);
+  let spread = 2.5 / 2048.0;
   var s = 0.0;
   for (var i = 0; i < 16; i++) {
     s += textureSampleCompare(shadowMap, shadowSampler, uv + POISSON[i] * spread, proj.z - bias);
@@ -335,27 +377,18 @@ fn calc_shadow(world: vec3<f32>, n_dot_l: f32) -> f32 {
   return s / 16.0;
 }
 
-fn calc_god_rays(world: vec3<f32>) -> vec3<f32> {
-  if (u.extra.x <= 0.01) { return vec3<f32>(0.0); }
-  let cam = u.cameraPos.xyz;
-  let ray = world - cam;
-  let dist = min(length(ray), 18.0);
-  let dir = normalize(ray);
-  let steps = 12;
-  let step_len = dist / f32(steps);
-  let jitter = hash13(world * 37.0);
-  var accum = 0.0;
-  for (var i = 0; i < steps; i++) {
-    let p = cam + dir * ((f32(i) + jitter) * step_len);
-    let lp = u.lightViewProj * vec4<f32>(p, 1.0);
-    let proj = lp.xyz / lp.w;
-    let uv = proj.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
-    if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 && proj.z <= 1.0) {
-      accum += textureSampleCompare(shadowMap, shadowSampler, uv, proj.z - 0.002);
-    }
-  }
-  let phase = pow(max(dot(dir, normalize(u.sunDir.xyz)), 0.0), 3.0) * 0.7 + 0.3;
-  return u.sunColor.rgb * (accum / f32(steps)) * phase * u.extra.x * 0.32;
+fn eval_pbr(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, roughness: f32, metallic: f32, f0: vec3<f32>, lightCol: vec3<f32>) -> vec3<f32> {
+  let h = normalize(v + l);
+  let n_dot_v = max(dot(n, v), 0.001);
+  let n_dot_l = max(dot(n, l), 0.0);
+  if (n_dot_l <= 0.0) { return vec3<f32>(0.0); }
+  let n_dot_h = max(dot(n, h), 0.0);
+  let ndf = distribution_ggx(n_dot_h, roughness);
+  let g = geometry_schlick(n_dot_v, roughness) * geometry_schlick(n_dot_l, roughness);
+  let f = fresnel_schlick(max(dot(h, v), 0.0), f0);
+  let spec = (ndf * g * f) / max(4.0 * n_dot_v * n_dot_l, 0.001);
+  let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
+  return (kd * albedo / PI + spec) * lightCol * n_dot_l;
 }
 
 @fragment
@@ -364,225 +397,215 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let tex_lin = pow(max(tex_srgb.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
   let albedo = tex_lin * u.matColor.rgb;
 
-  // Derivative bump/normal & roughness variation from baseColor texture + micro-grain
+  // Screen-space derivative tangent bump for wood grain & fabric micro-texture
   let tex_lum = dot(tex_lin, vec3<f32>(0.299, 0.587, 0.114));
+  let dpdx_p = dpdx(in.world);
+  let dpdy_p = dpdy(in.world);
   let dpdx_l = dpdx(tex_lum);
   let dpdy_l = dpdy(tex_lum);
-  let grain = hash13(floor(in.world * 180.0)) - 0.5;
-  let roughness = clamp(u.matColor.a + (0.5 - tex_lum) * 0.18 + grain * 0.03, 0.04, 1.0);
-  let metallic = clamp(u.matParams.x, 0.0, 1.0);
+  let nBase = normalize(in.norm);
+  let surfGrad = dpdx_p * dpdx_l + dpdy_p * dpdy_l;
+  let grain = hash13(floor(in.world * 220.0)) - 0.5;
+  let n = normalize(nBase - surfGrad * 0.45 + vec3<f32>(grain * 0.01, 0.0, grain * 0.01));
 
-  let bump = vec3<f32>(-dpdx_l * 2.2 + grain * 0.015, 0.0, -dpdy_l * 2.2 - grain * 0.015);
-  let n = normalize(in.norm + bump);
+  let roughness = clamp(u.matColor.a + (0.5 - tex_lum) * 0.14 + grain * 0.025, 0.04, 1.0);
+  let metallic = clamp(u.matParams.x, 0.0, 1.0);
   let v = normalize(u.cameraPos.xyz - in.world);
   let r = reflect(-v, n);
   let n_dot_v = max(dot(n, v), 0.001);
   let f0 = mix(vec3<f32>(0.04), albedo, metallic);
 
-  let l = normalize(u.sunDir.xyz);
-  let h = normalize(v + l);
-  let n_dot_l = max(dot(n, l), 0.0);
-  let n_dot_h = max(dot(n, h), 0.0);
-  let ndf = distribution_ggx(n_dot_h, roughness);
-  let g = geometry_schlick(n_dot_v, roughness) * geometry_schlick(n_dot_l, roughness);
-  let f = fresnel_schlick(max(dot(h, v), 0.0), f0);
-  let spec = (ndf * g * f) / max(4.0 * n_dot_v * n_dot_l, 0.001);
-  let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
-  let sh = calc_shadow(in.world, n_dot_l);
-  let direct = (kd * albedo / PI + spec) * (u.sunColor.rgb * u.sunColor.w) * n_dot_l * sh;
+  // 1. Directional Sun + 16-tap PCF Shadow
+  let l_sun = normalize(u.sunDir.xyz);
+  let n_dot_ls = max(dot(n, l_sun), 0.0);
+  let sh = calc_shadow(in.world, n_dot_ls);
+  var direct = eval_pbr(n, v, l_sun, albedo, roughness, metallic, f0, u.sunColor.rgb * u.sunColor.w) * sh;
 
+  // 2. Interior Architectural Downlights + Range Hood Task Lights + Window Portals
+  let lCount = min(16u, u32(u.iblParams.z + 0.5));
+  for (var i = 0u; i < lCount; i = i + 1u) {
+    let pRange = u.pointLights[i * 2u];
+    let cInt = u.pointLights[i * 2u + 1u];
+    let toL = pRange.xyz - in.world;
+    let dist = length(toL);
+    if (dist < pRange.w) {
+      let ldir = toL / max(dist, 0.001);
+      let atten = pow(clamp(1.0 - dist / pRange.w, 0.0, 1.0), 2.0) / (1.0 + dist * dist * 0.45);
+      var spot = 1.0;
+      if (cInt.w < 0.0) {
+        let cosAngle = dot(-ldir, vec3<f32>(0.0, -1.0, 0.0));
+        spot = smoothstep(0.15, 0.85, cosAngle);
+      }
+      let lCol = cInt.rgb * abs(cInt.w) * atten * spot;
+      direct += eval_pbr(n, v, ldir, albedo, roughness, metallic, f0, lCol);
+    }
+  }
+
+  // 3. Multi-bounce Warm Interior IBL + Ambient
   let f_ibl = fresnel_rough(n_dot_v, f0, roughness);
   let kd_ibl = (vec3<f32>(1.0) - f_ibl) * (1.0 - metallic);
-  // Warm interior GI bounce + IBL specular reflections + contact AO
   let up_factor = n.y * 0.5 + 0.5;
-  let warm_bounce = vec3<f32>(0.18, 0.14, 0.11) * u.iblParams.x;
-  let cool_fill = vec3<f32>(0.11, 0.14, 0.18) * u.iblParams.x;
+  let warm_bounce = vec3<f32>(0.16, 0.12, 0.09) * u.iblParams.x;
+  let cool_fill = vec3<f32>(0.12, 0.14, 0.18) * u.iblParams.x;
   let gi_irradiance = mix(warm_bounce, cool_fill, up_factor);
-  let contact_ao = mix(0.35, 1.0, smoothstep(0.0, 0.45, in.world.y)) * (0.68 + 0.32 * abs(n.y));
-  let ambient = (gi_irradiance * albedo * kd_ibl + sample_env(r, roughness) * f_ibl * 0.75) * contact_ao;
+  let ambient = gi_irradiance * albedo * kd_ibl + sample_env(r, roughness) * f_ibl * 0.42;
 
-  let god_rays = calc_god_rays(in.world) * 0.25;
-  let hdr = (ambient + direct + god_rays) * u.iblParams.z;
-  return vec4<f32>(hdr, 1.0);
+  // 4. Emissive Materials (Garden Backdrop, Downlight Lenses, Oven Display)
+  var emissive = u.matEmissive.rgb;
+  if (u.matParams.y > 0.5) {
+    let e_srgb = textureSample(emissiveTex, texSampler, in.uv).rgb;
+    emissive = emissive * pow(max(e_srgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+  }
+
+  // Linear HDR radiance in .rgb, material roughness in .a for roughness-aware SSR
+  return vec4<f32>(ambient + direct + emissive, roughness);
 }
 `;
 
-const postShaderCode = /* wgsl */`
-struct PostUniforms {
+// Screen-Space Ambient Occlusion (SSAO) + Screen-Space Reflections (SSR) pass
+const SSAO_SSR_WGSL = /* wgsl */`
+struct Params {
+  invVP: mat4x4<f32>,
   viewProj: mat4x4<f32>,
-  lightViewProj: mat4x4<f32>,
-  cameraPos: vec4<f32>,
-  sunDir: vec4<f32>,
-  sunColor: vec4<f32>,
-  iblParams: vec4<f32>, // z = exposure, w = tonemap_mode
-  extra: vec4<f32>,     // y = bloom_strength, z = contrast, w = saturation
-  matColor: vec4<f32>,
-  matParams: vec4<f32>,
-  invViewProj: mat4x4<f32>,
+  params: vec4<f32>, // x=aoStrength, y=ssrStrength, z=aoRadius, w=0
 };
+@group(0) @binding(0) var<uniform> u: Params;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var auxTex: texture_2d<f32>;
+@group(0) @binding(3) var depthTex: texture_depth_2d;
+@group(0) @binding(4) var<storage, read> unusedA: array<f32>;
+@group(0) @binding(5) var<storage, read> unusedB: array<f32>;
+@group(0) @binding(6) var samp: sampler;
 
-@group(0) @binding(0) var hdrTex: texture_2d<f32>;
-@group(0) @binding(1) var historyTex: texture_2d<f32>;
-@group(0) @binding(2) var depthTex: texture_depth_2d;
-@group(0) @binding(3) var hdrSampler: sampler;
-@group(0) @binding(4) var<uniform> u: PostUniforms;
-
-struct FsOut {
-  @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> FsOut {
-  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-  var out: FsOut;
-  out.pos = vec4<f32>(p[vid], 0.0, 1.0);
-  out.uv = p[vid] * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
-  return out;
+struct VSOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> VSOut {
+  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -3.0), vec2<f32>(3.0, 1.0), vec2<f32>(-1.0, 1.0));
+  var o: VSOut;
+  o.pos = vec4<f32>(p[i], 0.0, 1.0);
+  o.uv = o.pos.xy * vec2<f32>(0.5, -0.5) + 0.5;
+  return o;
 }
 
-fn aces(x: vec3<f32>) -> vec3<f32> {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-fn agx(x: vec3<f32>) -> vec3<f32> {
-  let m = mat3x3<f32>(0.842,0.0423,0.0424, 0.0784,0.878,0.0784, 0.0792,0.0792,0.879);
-  var v = m * x;
-  v = clamp((log2(max(v, vec3<f32>(1e-4))) + 12.47393) / 16.5, vec3<f32>(0.0), vec3<f32>(1.0));
-  v = v * v * (3.0 - 2.0 * v);
-  let mi = mat3x3<f32>(1.196,-0.0529,-0.0529, -0.098,-1.151,-0.098, -0.099,-0.099,1.151);
-  return clamp(mi * v, vec3<f32>(0.0), vec3<f32>(1.0));
+fn worldFromDepth(uv: vec2<f32>, d: f32) -> vec3<f32> {
+  let ndc = vec4<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, d, 1.0);
+  let wp = u.invVP * ndc;
+  return wp.xyz / wp.w;
 }
 
-fn luma_val(c: vec3<f32>) -> f32 {
-  let tm = c / (vec3<f32>(1.0) + c);
-  return dot(tm, vec3<f32>(0.299, 0.587, 0.114));
+fn hash12(p: vec2<f32>) -> f32 {
+  var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
 }
 
-fn hdri_sky(uv: vec2<f32>) -> vec3<f32> {
-  let ndc = vec4<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, 1.0, 1.0);
-  let wp = u.invViewProj * ndc;
-  let dir = normalize(wp.xyz / wp.w - u.cameraPos.xyz);
-  let sun_dir = normalize(u.sunDir.xyz);
-  let up = clamp(dir.y, -1.0, 1.0);
-  let horizon = vec3<f32>(0.76, 0.85, 0.94);
-  let zenith = vec3<f32>(0.18, 0.42, 0.82) * max(u.iblParams.y, 0.3);
-  let ground = vec3<f32>(0.26, 0.30, 0.22);
-  var sky = mix(horizon, zenith, pow(max(up, 0.0), 0.55));
-  if (up < 0.0) {
-    sky = mix(horizon * 0.75, ground, clamp(-up * 4.0, 0.0, 1.0));
-  }
-  // Soft procedural clouds
-  let c_uv = dir.xz / max(abs(dir.y) + 0.18, 0.18);
-  let cloud = sin(c_uv.x * 1.7 + sin(c_uv.y * 1.3)) * cos(c_uv.y * 1.9 + cos(c_uv.x * 1.1));
-  sky = mix(sky, vec3<f32>(1.0, 0.98, 0.95), smoothstep(0.25, 0.85, cloud) * smoothstep(0.0, 0.25, up) * 0.45);
-  // Sun disc & atmospheric glow
-  let sun_dot = max(dot(dir, sun_dir), 0.0);
-  sky += u.sunColor.rgb * pow(sun_dot, 12.0) * 0.45;
-  sky += u.sunColor.rgb * pow(sun_dot, 256.0) * u.sunColor.w * 1.5;
-  return sky * u.iblParams.x * u.iblParams.z;
-}
-
-@fragment
-fn fs_post(in: FsOut) -> @location(0) vec4<f32> {
-  let ts = vec2<f32>(1.0 / 1920.0, 1.0 / 1080.0);
-  let c = textureSample(hdrTex, hdrSampler, in.uv).rgb;
-
-  // Directional FXAA on HDR buffer
-  let cN = textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(0.0, -ts.y)).rgb;
-  let cS = textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(0.0, ts.y)).rgb;
-  let cE = textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(ts.x, 0.0)).rgb;
-  let cW = textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(-ts.x, 0.0)).rgb;
-  let cNW = textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(-ts.x, -ts.y)).rgb;
-  let cNE = textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(ts.x, -ts.y)).rgb;
-  let cSW = textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(-ts.x, ts.y)).rgb;
-  let cSE = textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(ts.x, ts.y)).rgb;
-
-  let lM = luma_val(c);
-  let lNW = luma_val(cNW); let lNE = luma_val(cNE);
-  let lSW = luma_val(cSW); let lSE = luma_val(cSE);
-  let lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
-  let lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
-
-  var aa = c;
-  if (lMax - lMin > max(0.015, lMax * 0.04)) {
-    var dir = vec2<f32>(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
-    let dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
-    let rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
-    dir = clamp(dir * rcpDirMin, vec2<f32>(-8.0), vec2<f32>(8.0)) * ts;
-
-    let rgbA = 0.5 * (
-      textureSample(hdrTex, hdrSampler, in.uv + dir * (1.0 / 3.0 - 0.5)).rgb +
-      textureSample(hdrTex, hdrSampler, in.uv + dir * (2.0 / 3.0 - 0.5)).rgb
-    );
-    let rgbB = rgbA * 0.5 + 0.25 * (
-      textureSample(hdrTex, hdrSampler, in.uv + dir * -0.5).rgb +
-      textureSample(hdrTex, hdrSampler, in.uv + dir * 0.5).rgb
-    );
-    let lB = luma_val(rgbB);
-    aa = select(rgbB, rgbA, lB < lMin || lB > lMax);
+@fragment fn fs(i: VSOut) -> @location(0) vec4<f32> {
+  let dim = vec2<i32>(textureDimensions(depthTex));
+  let px = clamp(vec2<i32>(i.uv * vec2<f32>(dim)), vec2<i32>(0), dim - 1);
+  let hdrSample = textureLoad(hdrTex, px, 0);
+  let col = hdrSample.rgb;
+  let roughness = clamp(hdrSample.a, 0.04, 1.0);
+  let d = textureLoad(depthTex, px, 0);
+  if (d >= 0.9999) {
+    return vec4<f32>(col, 1.0);
   }
 
-  // 8-tap Bloom around HDR highlights (> 0.85)
-  var bloom = vec3<f32>(0.0);
-  let offsets = array<vec2<f32>, 8>(
-    vec2<f32>(1.5, 0.0), vec2<f32>(-1.5, 0.0), vec2<f32>(0.0, 1.5), vec2<f32>(0.0, -1.5),
-    vec2<f32>(3.0, 3.0), vec2<f32>(-3.0, 3.0), vec2<f32>(3.0, -3.0), vec2<f32>(-3.0, -3.0)
-  );
-  for (var i = 0; i < 8; i++) {
-    let s = textureSample(hdrTex, hdrSampler, in.uv + offsets[i] * ts * 2.0).rgb;
-    let lum = dot(s, vec3<f32>(0.2126, 0.7152, 0.0722));
-    bloom += s * max(0.0, lum - 0.85);
-  }
-  bloom /= 8.0;
+  let wp = worldFromDepth(i.uv, d);
+  let dpx = worldFromDepth(clamp(i.uv + vec2<f32>(1.0 / f32(dim.x), 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), textureLoad(depthTex, clamp(px + vec2<i32>(1, 0), vec2<i32>(0), dim - 1), 0));
+  let dpy = worldFromDepth(clamp(i.uv + vec2<f32>(0.0, 1.0 / f32(dim.y)), vec2<f32>(0.0), vec2<f32>(1.0)), textureLoad(depthTex, clamp(px + vec2<i32>(0, 1), vec2<i32>(0), dim - 1), 0));
+  // Note: uv.y points downward, so cross(dpy - wp, dpx - wp) points toward camera
+  let N = normalize(cross(dpy - wp, dpx - wp));
 
-  // Screen-Space Ambient Occlusion (SSAO) from depthTex
-  let px = vec2<i32>(clamp(in.uv * vec2<f32>(1920.0, 1080.0), vec2<f32>(0.0), vec2<f32>(1919.0, 1079.0)));
-  let d0 = textureLoad(depthTex, px, 0);
-  var ao = 1.0;
-  var scene_col = aa;
-  if (d0 >= 0.9999) {
-    scene_col = hdri_sky(in.uv);
-  } else {
-    var occ = 0.0;
-    let ao_offsets = array<vec2<i32>, 8>(
-      vec2<i32>(3, 0), vec2<i32>(-3, 0), vec2<i32>(0, 3), vec2<i32>(0, -3),
-      vec2<i32>(6, 6), vec2<i32>(-6, 6), vec2<i32>(6, -6), vec2<i32>(-6, -6)
-    );
-    for (var i = 0; i < 8; i++) {
-      let sp = clamp(px + ao_offsets[i], vec2<i32>(0), vec2<i32>(1919, 1079));
-      let ds = textureLoad(depthTex, sp, 0);
-      let diff = d0 - ds;
-      if (diff > 0.0002 && diff < 0.015) {
-        occ += 1.0;
+  // 16-tap Contact Screen-Space Ambient Occlusion (SSAO) with bias to prevent flat-plane self-occlusion
+  var occ = 0.0;
+  let aoRad = u.params.z;
+  let jitter = hash12(vec2<f32>(px)) * 6.2831853;
+  for (var k = 0; k < 16; k = k + 1) {
+    let ang = jitter + f32(k) * 2.39996323;
+    let r = (f32(k) + 0.5) / 16.0;
+    let offset = vec2<f32>(cos(ang), sin(ang)) * r * vec2<f32>(18.0 / f32(dim.x), 18.0 / f32(dim.y));
+    let suv = clamp(i.uv + offset, vec2<f32>(0.0), vec2<f32>(1.0));
+    let spx = clamp(vec2<i32>(suv * vec2<f32>(dim)), vec2<i32>(0), dim - 1);
+    let sd = textureLoad(depthTex, spx, 0);
+    if (sd < 0.9999) {
+      let swp = worldFromDepth(suv, sd);
+      let diff = swp - wp;
+      let dist = length(diff);
+      if (dist > 0.015 && dist < aoRad) {
+        let rangeCheck = smoothstep(aoRad, 0.0, dist);
+        let nd = dot(N, diff / dist);
+        occ = occ + smoothstep(0.28, 0.78, nd) * rangeCheck;
       }
     }
-    ao = 1.0 - (occ / 8.0) * 0.55;
+  }
+  let ao = clamp(1.0 - (occ / 16.0) * u.params.x, 0.42, 1.0);
+
+  // Roughness-gated Screen-Space Reflections (only smooth surfaces like counters, sink, floor)
+  let glossMask = smoothstep(0.45, 0.08, roughness);
+  var ssrCol = vec3<f32>(0.0);
+  var ssrW = 0.0;
+  if (glossMask > 0.01) {
+    let V = normalize(worldFromDepth(i.uv, 0.0) - worldFromDepth(i.uv, 0.5));
+    let R = reflect(-V, N);
+    for (var s = 1; s <= 16; s = s + 1) {
+      let rp = wp + R * (f32(s) * 0.16);
+      let clip = u.viewProj * vec4<f32>(rp, 1.0);
+      if (clip.w > 0.01) {
+        let ndc = clip.xyz / clip.w;
+        let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (suv.x > 0.02 && suv.x < 0.98 && suv.y > 0.02 && suv.y < 0.98) {
+          let spx = clamp(vec2<i32>(suv * vec2<f32>(dim)), vec2<i32>(0), dim - 1);
+          let sd = textureLoad(depthTex, spx, 0);
+          if (sd < 0.9999 && ndc.z > sd && ndc.z - sd < 0.018) {
+            ssrCol = textureSampleLevel(hdrTex, samp, suv, 0.0).rgb;
+            let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+            ssrW = fresnel * glossMask * u.params.y * (1.0 - f32(s) / 17.0);
+            break;
+          }
+        }
+      }
+    }
   }
 
-  let vig_uv = in.uv * 2.0 - 1.0;
-  let vignette = clamp(1.0 - dot(vig_uv, vig_uv) * 0.14, 0.72, 1.0);
+  return vec4<f32>(col * ao + ssrCol * ssrW, 1.0);
+}
+`;
 
-  // Depth of Field (DoF)
-  let coc = select(0.0, clamp(abs(d0 - 0.96) * 14.0, 0.0, 1.0) * 0.55, d0 < 0.9999);
-  let dof_r = ts * (1.5 + coc * 3.0);
-  let dof_acc = (
-    textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(dof_r.x, dof_r.y)).rgb +
-    textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(-dof_r.x, dof_r.y)).rgb +
-    textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(dof_r.x, -dof_r.y)).rgb +
-    textureSample(hdrTex, hdrSampler, in.uv + vec2<f32>(-dof_r.x, -dof_r.y)).rgb
-  ) * 0.25;
-  let final_col = mix(scene_col, dof_acc, coc);
+const BLOOM_THRESH_POST_WGSL = /* wgsl */`
+struct U { params: vec4<f32>, params2: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var aux: texture_2d<f32>;
+@group(0) @binding(3) var d: texture_depth_2d;
+@group(0) @binding(4) var<storage, read> e: array<f32, 4>;
+@group(0) @binding(5) var samp: sampler;
+struct VSOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> VSOut { var p=array<vec2<f32>,3>(vec2<f32>(-1.,-3.),vec2<f32>(3.,1.),vec2<f32>(-1.,1.)); var o:VSOut; o.pos=vec4<f32>(p[i],0.,1.); o.uv=o.pos.xy*vec2<f32>(0.5,-0.5)+0.5; return o; }
+@fragment fn fs(i: VSOut) -> @location(0) vec4<f32> {
+  let c = textureSampleLevel(src, samp, i.uv, 0.0).rgb;
+  let b = max(max(c.r, c.g), c.b);
+  let w = max(0.0, b - u.params.x) / (b + 0.001);
+  return vec4<f32>(c * w, 1.0);
+}
+`;
 
-  let hdr = (final_col * ao + bloom * u.extra.y) * vignette;
-  let mode = u32(u.iblParams.w + 0.5);
-  var mapped = aces(hdr);
-  if (mode == 1u) { mapped = agx(hdr); }
-  else if (mode == 2u) { mapped = hdr / (hdr + vec3<f32>(1.0)); }
-
-  mapped = clamp((mapped - 0.5) * u.extra.z + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
-  let luma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
-  mapped = mix(vec3<f32>(luma), mapped, u.extra.w);
-  return vec4<f32>(pow(mapped, vec3<f32>(1.0 / 2.2)), 1.0);
+const BLOOM_BLUR_POST_WGSL = /* wgsl */`
+struct U { params: vec4<f32>, params2: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var aux: texture_2d<f32>;
+@group(0) @binding(3) var d: texture_depth_2d;
+@group(0) @binding(4) var<storage, read> e: array<f32, 4>;
+@group(0) @binding(5) var samp: sampler;
+struct VSOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> VSOut { var p=array<vec2<f32>,3>(vec2<f32>(-1.,-3.),vec2<f32>(3.,1.),vec2<f32>(-1.,1.)); var o:VSOut; o.pos=vec4<f32>(p[i],0.,1.); o.uv=o.pos.xy*vec2<f32>(0.5,-0.5)+0.5; return o; }
+@fragment fn fs(i: VSOut) -> @location(0) vec4<f32> {
+  let dir = vec2<f32>(u.params.z, u.params.w);
+  var c = textureSampleLevel(src, samp, i.uv, 0.0).rgb * 0.227027;
+  c += textureSampleLevel(src, samp, clamp(i.uv + dir * 1.384615, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.316216;
+  c += textureSampleLevel(src, samp, clamp(i.uv - dir * 1.384615, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.316216;
+  c += textureSampleLevel(src, samp, clamp(i.uv + dir * 3.230769, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.070270;
+  c += textureSampleLevel(src, samp, clamp(i.uv - dir * 3.230769, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.070270;
+  return vec4<f32>(c, 1.0);
 }
 `;
 
@@ -593,10 +616,10 @@ function makeSolidTexture( r, g, b, a ) {
 }
 
 const whiteView = makeSolidTexture( 255, 255, 255, 255 );
+const blackView = makeSolidTexture( 0, 0, 0, 255 );
 const flatNormalView = makeSolidTexture( 128, 128, 255, 255 );
-const defaultMrView = makeSolidTexture( 255, 255, 255, 255 );
 const texSampler = device.createSampler( 'linear', 'repeat' );
-const hdrSampler = device.createSampler( 'linear', 'clamp-to-edge' );
+const linearClamp = device.createSampler( 'linear', 'clamp-to-edge' );
 
 const gpuTexViews = model.textures.map( ( img ) => {
 	if ( ! img ) return whiteView;
@@ -609,10 +632,7 @@ const shader = device.createShaderModule( shaderCode );
 const pipe = device.createTexturedPipeline( shader, 'vs_main', 'fs_main', 'rgba16float' );
 const shadowPipe = device.createTexturedShadowPipeline( shader, 'vs_shadow' );
 
-const postShader = device.createShaderModule( postShaderCode );
-const postPipe = device.createTaaPipeline( postShader, 'vs_fullscreen', 'fs_post', 'rgba8unorm' );
-
-const uniforms = new Float32Array( 76 );
+const uniforms = new Float32Array( 192 );
 const uniformBuffer = backend.createBuffer( uniforms.byteLength, 0x40 | 0x08 );
 const shadowTex = backend.createTexture( 2048, 2048, 'depth32float', 0x10 | 0x04 );
 const shadowView = shadowTex.createView();
@@ -626,19 +646,39 @@ const gpuBatches = model.batches.map( ( b ) => {
 	device.writeBuffer( vBuf, 0, Buffer.from( b.vertices.buffer ) );
 	device.writeBuffer( iBuf, 0, Buffer.from( b.indices.buffer ) );
 	const baseView = b.texIdx >= 0 ? gpuTexViews[ b.texIdx ] : whiteView;
-	const bg = device.createTexturedBindGroup( pipe, uBuf, baseView, texSampler, flatNormalView, defaultMrView, shadowView, shadowSampler );
-	return { vBuf, iBuf, uBuf, count: b.indices.length, bg, col: b.col, rough: b.rough, metal: b.metal, castShadow: b.castShadow };
+	const emiView = b.emiTexIdx >= 0 ? gpuTexViews[ b.emiTexIdx ] : blackView;
+	const bg = device.createTexturedBindGroup( pipe, uBuf, baseView, texSampler, flatNormalView, emiView, shadowView, shadowSampler );
+	return {
+		vBuf, iBuf, uBuf, count: b.indices.length, bg,
+		col: b.col, rough: b.rough, metal: b.metal, emi: b.emi, hasEmiTex: b.emiTexIdx >= 0 ? 1.0 : 0.0, castShadow: b.castShadow
+	};
 } );
 
 const hdrTex = backend.createTexture( WIDTH, HEIGHT, 'rgba16float', 0x10 | 0x04 );
 const hdrView = hdrTex.createView();
+const ssaoTex = backend.createTexture( WIDTH, HEIGHT, 'rgba16float', 0x10 | 0x04 );
+const ssaoView = ssaoTex.createView();
 const atmoTex = backend.createTexture( WIDTH, HEIGHT, 'rgba16float', 0x10 | 0x04 );
 const atmoView = atmoTex.createView();
+const bloomW = Math.max( 1, WIDTH >> 1 ), bloomH = Math.max( 1, HEIGHT >> 1 );
+const bloomATex = backend.createTexture( bloomW, bloomH, 'rgba16float', 0x10 | 0x04 );
+const bloomAView = bloomATex.createView();
+const bloomBTex = backend.createTexture( bloomW, bloomH, 'rgba16float', 0x10 | 0x04 );
+const bloomBView = bloomBTex.createView();
+
 const colorTex = backend.createTexture( WIDTH, HEIGHT, 'rgba8unorm', 0x10 | 0x01 );
 const depthTex = backend.createTexture( WIDTH, HEIGHT, 'depth24plus', 0x10 | 0x04 );
 const colorView = colorTex.createView();
 const depthView = depthTex.createView();
 const readback = backend.createBuffer( WIDTH * HEIGHT * 4, 0x08 | 0x01 );
+
+// SSAO + SSR pass
+const ssaoPipe = backend.createDeferredFXPipeline( backend.createShaderModule( SSAO_SSR_WGSL ), 'vs', 'fs', 'rgba16float' );
+const ssaoParamsBuf = backend.createBuffer( 36 * 4, 0x40 | 0x08 );
+const ssaoDummyBuf = backend.createBuffer( 16, 0x80 | 0x08 );
+const ssaoDummyTex = backend.createTexture( 1, 1, 'rgba16float', 0x04 );
+const ssaoBG = backend.createDeferredFXBindGroup( ssaoPipe, ssaoParamsBuf, hdrView, ssaoDummyTex.createView(), depthView, ssaoDummyBuf, ssaoDummyBuf, linearClamp );
+const ssaoParamsData = new Float32Array( 36 );
 
 // Wire UE5-realism Step 1 & Step 7 modules into photoreal-viewer
 const postPipeline = new WGPUPostPipeline( backend ).init( WIDTH, HEIGHT, 'rgba8unorm' );
@@ -648,27 +688,39 @@ const ppVolumes = new PostProcessVolumeManager();
 ppVolumes.addVolume( new PostProcessVolume( {
 	unbound: true,
 	priority: 0,
-	settings: { bloomStrength: 0.15, vignette: 0.18, saturation: 1.08, contrast: 1.04 }
+	settings: { bloomStrength: 0.08, vignette: 0.18, saturation: 1.10, contrast: 1.08, highlightContrastScale: 0.88, shadowContrastScale: 0.95 }
 } ) );
 ppVolumes.addVolume( new PostProcessVolume( {
 	unbound: false,
 	priority: 10,
 	blendRadius: Math.max( model.radius * 0.5, 2.0 ),
-	boxMin: [ model.center[ 0 ] - model.radius * 0.6, model.center[ 1 ] - model.radius * 0.6, model.center[ 2 ] - model.radius * 0.6 ],
-	boxMax: [ model.center[ 0 ] + model.radius * 0.6, model.center[ 1 ] + model.radius * 0.6, model.center[ 2 ] + model.radius * 0.6 ],
-	settings: { bloomStrength: 0.22, vignette: 0.22, highlightContrastScale: 0.72, shadowContrastScale: 0.85 }
+	boxMin: [ model.center[ 0 ] - model.radius * 0.7, model.center[ 1 ] - model.radius * 0.7, model.center[ 2 ] - model.radius * 0.7 ],
+	boxMax: [ model.center[ 0 ] + model.radius * 0.7, model.center[ 1 ] + model.radius * 0.7, model.center[ 2 ] + model.radius * 0.7 ],
+	settings: { bloomStrength: 0.10, vignette: 0.20, saturation: 1.12, contrast: 1.10, highlightContrastScale: 0.88, shadowContrastScale: 0.92 }
 } ) );
+
+const bloomThreshPipe = backend.createPostProcessPipeline( backend.createShaderModule( BLOOM_THRESH_POST_WGSL ), 'vs', 'fs', 'rgba16float' );
+const bloomBlurPipe = backend.createPostProcessPipeline( backend.createShaderModule( BLOOM_BLUR_POST_WGSL ), 'vs', 'fs', 'rgba16float' );
+const bloomThreshBuf = backend.createBuffer( 32, 0x40 | 0x08 );
+const bloomBlurHBuf = backend.createBuffer( 32, 0x40 | 0x08 );
+const bloomBlurVBuf = backend.createBuffer( 32, 0x40 | 0x08 );
+device.writeBuffer( bloomThreshBuf, 0, Buffer.from( new Float32Array( [ 1.6, 0, 0, 0, 0, 0, 0, 0 ] ).buffer ) );
+device.writeBuffer( bloomBlurHBuf, 0, Buffer.from( new Float32Array( [ 0, 0, 1.5 / bloomW, 0, 0, 0, 0, 0 ] ).buffer ) );
+device.writeBuffer( bloomBlurVBuf, 0, Buffer.from( new Float32Array( [ 0, 0, 0, 1.5 / bloomH, 0, 0, 0, 0 ] ).buffer ) );
+const bloomThreshBG = backend.createPostProcessBindGroup( bloomThreshPipe, bloomThreshBuf, ssaoView, ssaoDummyTex.createView(), depthView, postPipeline.exposureBuf, linearClamp );
+const bloomBlurHBG = backend.createPostProcessBindGroup( bloomBlurPipe, bloomBlurHBuf, bloomAView, ssaoDummyTex.createView(), depthView, postPipeline.exposureBuf, linearClamp );
+const bloomBlurVBG = backend.createPostProcessBindGroup( bloomBlurPipe, bloomBlurVBuf, bloomBView, ssaoDummyTex.createView(), depthView, postPipeline.exposureBuf, linearClamp );
 
 let frameCounter = 0;
 const _tonemapNames = [ 'aces', 'agx', 'reinhard', 'neutral' ];
 
 function renderFrame( params ) {
 	const r = Math.max( model.radius, 1.0 );
-	const dist = ( ( params.distance ?? 22.0 ) / 22.0 ) * r * 0.65;
-	const yaw = params.yaw ?? 0.72;
-	const pitch = params.pitch ?? 0.45;
+	const dist = ( ( params.distance ?? 12.0 ) / 22.0 ) * r * 0.65;
+	const yaw = params.yaw ?? 0.62;
+	const pitch = params.pitch ?? 0.28;
 	const tx = model.center[ 0 ] + ( params.tx ?? 0.0 ) * ( r * 0.1 );
-	const ty = model.center[ 1 ] + ( ( params.ty ?? 1.5 ) - 1.5 ) * ( r * 0.1 );
+	const ty = model.center[ 1 ] + ( ( params.ty ?? 1.2 ) - 1.5 ) * ( r * 0.1 );
 	const tz = model.center[ 2 ] + ( params.tz ?? 0.0 ) * ( r * 0.1 );
 	const cx = tx + dist * Math.cos( pitch ) * Math.sin( yaw );
 	const cy = ty + dist * Math.sin( pitch );
@@ -679,13 +731,13 @@ function renderFrame( params ) {
 		.setPosition( cx, cy, cz )
 		.invert();
 	const near = Math.max( r * 0.005, 0.01 );
-	const top = near * Math.tan( 22.5 * Math.PI / 180 );
+	const top = near * Math.tan( 24.0 * Math.PI / 180 );
 	const right = top * ( WIDTH / HEIGHT );
 	const proj = new Matrix4().makePerspective( - right, right, top, - top, near, Math.max( r * 20.0, 200.0 ) );
 	const vp = new Matrix4().multiplyMatrices( proj, view );
 
-	const elev = params.sun_elevation * Math.PI / 180;
-	const azim = params.sun_azimuth * Math.PI / 180;
+	const elev = ( params.sun_elevation ?? 28.0 ) * Math.PI / 180;
+	const azim = ( params.sun_azimuth ?? - 132.0 ) * Math.PI / 180;
 	const sx = Math.cos( elev ) * Math.sin( azim ), sy = Math.sin( elev ), sz = Math.cos( elev ) * Math.cos( azim );
 	const lDist = Math.max( model.radius * 2.5, 10.0 );
 	const lView = new Matrix4()
@@ -701,14 +753,29 @@ function renderFrame( params ) {
 	uniforms.set( lvp.elements, 16 );
 	uniforms.set( [ cx, cy, cz, 1 ], 32 );
 	uniforms.set( [ sx, sy, sz, 0 ], 36 );
-	uniforms.set( [ 1, 0.86, 0.64, params.sun_intensity ], 40 );
-	uniforms.set( [ params.ibl_intensity, params.sky_zenith, params.exposure, params.tonemap_mode ], 44 );
-	uniforms.set( [ params.god_rays ?? 0.5, 0.28, 1.05, 1.1 ], 48 );
-	uniforms.set( invVp.elements, 60 );
+	uniforms.set( [ 1.0, 0.90, 0.74, params.sun_intensity ?? 5.5 ], 40 );
+	uniforms.set( [ params.ibl_intensity ?? 0.95, params.sky_zenith ?? 1.0, model.interiorLights.length, 0 ], 44 );
+	uniforms.set( [ params.god_rays ?? 0.5, 0.25, 1.04, 1.08 ], 48 );
+
+	// Upload interior downlights + range hood task lights + window portals
+	for ( let li = 0; li < model.interiorLights.length; li ++ ) {
+		const L = model.interiorLights[ li ];
+		const off = 64 + li * 8;
+		uniforms[ off ] = L.pos[ 0 ];
+		uniforms[ off + 1 ] = L.pos[ 1 ];
+		uniforms[ off + 2 ] = L.pos[ 2 ];
+		uniforms[ off + 3 ] = L.range;
+		uniforms[ off + 4 ] = L.color[ 0 ];
+		uniforms[ off + 5 ] = L.color[ 1 ];
+		uniforms[ off + 6 ] = L.color[ 2 ];
+		uniforms[ off + 7 ] = L.spotDown > 0.5 ? - L.intensity : L.intensity;
+	}
+
 	device.writeBuffer( uniformBuffer, 0, Buffer.from( uniforms.buffer ) );
 	for ( const b of gpuBatches ) {
 		uniforms.set( [ b.col[ 0 ], b.col[ 1 ], b.col[ 2 ], b.rough ], 52 );
-		uniforms.set( [ b.metal, 0, 0, 0 ], 56 );
+		uniforms.set( [ b.metal, b.hasEmiTex, 0, 0 ], 56 );
+		uniforms.set( [ b.emi[ 0 ], b.emi[ 1 ], b.emi[ 2 ], 0 ], 60 );
 		device.writeBuffer( b.uBuf, 0, Buffer.from( uniforms.buffer ) );
 	}
 
@@ -725,24 +792,39 @@ function renderFrame( params ) {
 		enc.renderGeometry( hdrView, depthView, pipe, b.bg, b.vBuf, b.iBuf, b.count, i === 0 );
 	}
 
+	// Screen-Space Ambient Occlusion (SSAO) + Screen-Space Reflections (SSR)
+	ssaoParamsData.set( invVp.elements, 0 );
+	ssaoParamsData.set( vp.elements, 16 );
+	ssaoParamsData[ 32 ] = 0.75; // aoStrength
+	ssaoParamsData[ 33 ] = 0.42; // ssrStrength (roughness-gated)
+	ssaoParamsData[ 34 ] = 0.35; // aoRadius (meters)
+	device.writeBuffer( ssaoParamsBuf, 0, Buffer.from( ssaoParamsData.buffer ) );
+	enc.renderFullscreen( ssaoView, ssaoPipe, ssaoBG );
+
+	// Physical Bloom (threshold -> H blur -> V blur)
+	enc.renderFullscreen( bloomAView, bloomThreshPipe, bloomThreshBG );
+	enc.renderFullscreen( bloomBView, bloomBlurPipe, bloomBlurHBG );
+	enc.renderFullscreen( bloomAView, bloomBlurPipe, bloomBlurVBG );
+
+	// SkyAtmosphere on background sky pixels (aerialPerspective=0 inside room so window garden stays crisp)
 	const useAtmo = params.atmosphere !== false;
-	let postInputView = hdrView;
+	let postInputView = ssaoView;
 	if ( useAtmo ) {
-		atmosphere.setSunAngles( params.sun_elevation ?? 22.0, params.sun_azimuth ?? - 75.0 );
-		atmosphere.sunIntensity = params.sun_intensity ?? 5.5;
-		atmosphere.fogDensity = params.fog_density ?? 0.004;
+		atmosphere.setSunAngles( params.sun_elevation ?? 28.0, params.sun_azimuth ?? - 132.0 );
+		atmosphere.sunIntensity = params.sun_intensity ?? 6.5;
+		atmosphere.fogDensity = params.fog_density ?? 0.0;
 		atmosphere.cloudCoverage = params.cloud_coverage ?? 0.35;
-		atmosphere.aerialPerspectiveStrength = params.aerial_perspective ?? 0.35;
-		atmosphere.encode( enc, { hdrView, depthView, outView: atmoView, invVP: invVp.elements } );
+		atmosphere.aerialPerspectiveStrength = params.aerial_perspective ?? 0.0;
+		atmosphere.encode( enc, { hdrView: ssaoView, depthView, outView: atmoView, invVP: invVp.elements } );
 		postInputView = atmoView;
 	}
 
 	const ppSettings = ppVolumes.evaluate( [ cx, cy, cz ], {
 		autoExposureEnabled: params.auto_exposure === true,
-		localExposureEnabled: params.local_exposure !== false,
+		localExposureEnabled: params.local_exposure === true,
 		dofEnabled: params.dof_enabled === true,
 		exposure: params.exposure ?? 1.05,
-		tonemap: _tonemapNames[ params.tonemap_mode ?? 0 ] || 'aces'
+		tonemap: _tonemapNames[ params.tonemap_mode ?? 1 ] || 'agx'
 	} );
 	physicalCamera.fStop = params.f_stop ?? 4.0;
 	physicalCamera.focusDistance = dist;
@@ -752,6 +834,7 @@ function renderFrame( params ) {
 		hdrView: postInputView,
 		depthView,
 		outView: colorView,
+		bloomView: bloomAView,
 		settings: ppSettings,
 		physicalCamera,
 		near,
