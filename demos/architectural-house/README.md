@@ -6,7 +6,7 @@ written directly to PNG.
 
 ## Run
 
-From the repository root (native addon must be built):
+From the repository root (follow the [native addon setup](../../native/README.md) first):
 
 ```bash
 node demos/architectural-house/house.mjs
@@ -26,9 +26,7 @@ Output:
 
 ## Rendering
 
-- 3,232 triangles assembled procedurally from `BoxGeometry`, `CylinderGeometry`, `SphereGeometry` and `ConeGeometry`.
+- Geometry assembled procedurally from `BoxGeometry`, `CylinderGeometry`, `SphereGeometry` and `ConeGeometry`.
 - Two-sided lit shader: directional sun, three warm interior point lights, hemisphere ambient, contact darkening, Blinn specular.
 - 2048² depth shadow map with 3×3 PCF; ACES tone mapping and gamma correction.
 - 1024×768 offscreen render target read back with `copyTextureToBuffer` and encoded to PNG by `png.mjs` (no external image dependency).
-
-Measured on a Quadro P1000 (Vulkan): roughly **0.55–0.77 ms** GPU time per 1024×768 view including the shadow pass.

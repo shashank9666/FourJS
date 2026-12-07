@@ -10,10 +10,11 @@ demos/
     README.md
     house-living.png      (generated)
     house-bedroom.png     (generated)
-  fourjs-house/            browser demo: Blender-authored GLB + PBR + orbit controls
+  fourjs-house/            browser, native desktop and hybrid GLB viewers
     index.html
     app.js
     styles.css
+    native-viewer/         standalone Rust/wgpu viewer
     assets/
       house.glb           Blender export, CC0 textures embedded
       house.blend         editable source
@@ -26,7 +27,7 @@ Conventions:
 
 - `demos/<demo-name>/` contains all source assets for that demo.
 - Generated images and other outputs stay inside the demo's own subfolder.
-- Demos use the native `fourjs-wgpu` addon, built from `native/` with `cargo build --release` (the resulting DLL is copied to `native/fourjs_wgpu.node` on Windows).
+- Only the headless and hybrid Node.js demos need the [native addon](../native/README.md). The browser and standalone desktop viewers do not.
 - Run a demo from the repository root, e.g. `node demos/architectural-house/house.mjs`.
 
 Benchmarks and test harnesses remain in `test/`.

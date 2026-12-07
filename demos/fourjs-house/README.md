@@ -1,6 +1,6 @@
 # FourJS House — GLB demos (browser + native wgpu)
 
-`assets/house.glb` is a Blender-authored scene with CC0 Poly Haven PBR textures embedded (see `assets/textures/` and `tools/fetch-textures.mjs`). Two viewers live here:
+`assets/house.glb` is a Blender-authored scene with CC0 Poly Haven PBR textures embedded (see `assets/textures/` and `tools/fetch-textures.mjs`). The same scene can run three ways:
 
 ## 1) Browser viewer (repo WebGPU build)
 
@@ -13,18 +13,28 @@ node demos/fourjs-house/tools/serve.mjs
 
 If WebGPU is unavailable, it falls back to WebGL2 (badge shows the backend). This is the **browser WebGPU API** path (not the Node native addon).
 
-## 2) Native wgpu hybrid (goal: run via Rust+wgpu / Vulkan)
+## 2) Native wgpu hybrid
 
-Renders on the server using the **FourJS native Rust+wgpu backend** (`native/fourjs_wgpu.node` via `WGPUBackend`) and streams PNG frames to a browser UI that sends camera/lighting controls over HTTP (`POST /render`).
+Renders on the server using the **FourJS native Rust+wgpu backend** (`native/fourjs_wgpu.node` via `WGPUBackend`) and streams PNG frames to a browser UI that sends camera/lighting controls over HTTP (`POST /render`). Follow the [native addon setup](../../native/README.md) first.
 
 ```bash
 node demos/fourjs-house/tools/native-server.mjs
 # http://localhost:8085/demos/fourjs-house/native.html
 ```
 
-This is the project direction: demos rendered by the native wgpu backend (Vulkan/Metal/DX12 via wgpu), not the browser’s WebGPU implementation. The page explicitly labels itself **Native Rust+wgpu**.
+The hybrid mode is a local preview. Frame delivery includes readback, encoding and browser decode.
 
-## Controls
+## 3) Standalone native window
+
+From the repository root, with Rust/Cargo and a desktop session:
+
+```sh
+cargo run --release --manifest-path demos/fourjs-house/native-viewer/Cargo.toml -- demos/fourjs-house/assets/house.glb
+```
+
+This viewer uses winit and wgpu directly. No Node addon or browser is needed.
+
+## Browser controls
 
 - **Drag** orbit, **right-drag** pan, **wheel/pinch** zoom (OrbitControls with damping).
 - **Exterior / Living room / Bedroom** glide the camera and target over ~0.85 s.
@@ -47,28 +57,6 @@ This is the project direction: demos rendered by the native wgpu backend (Vulkan
   anisotropy and foliage apply live. **MSAA is a renderer construction option**;
   the chosen preset is saved, and the panel tells you to reload to apply it.
   You can also force it for a session with `?aa=0` / `?aa=1` in the URL.
-
-## Debug overlay
-
-Top-left, monospace:
-
-- **FPS** — frames counted over a 500 ms window.
-- **CPU frame** — exponentially smoothed time spent in our update + `render()`
-  call, measured with `performance.now()`. It does not wait for the GPU.
-- **GPU frame** — real timestamp-query duration from `GPUTimer` when
-  `renderer.backend.hasTimestamp` is true; otherwise `n/a (no query)`. It is
-  never estimated or invented. `waiting` means a query was issued but its async
-  readback has not returned yet.
-- **Draw calls / Triangles** — `renderer.info.render` for the current frame.
-- **Visible objs** — meshes/lines/points/sprites whose full ancestor chain is visible.
-- **Resolution / Pixel ratio** — actual drawing-buffer size and the renderer ratio.
-- **Lights** — visible lights in the scene (sun, hemisphere, three interior points).
-- **Texture VRAM** — sum of `width * height * 4` over distinct textures loaded by
-  the GLB, in MiB. This is an RGBA8 estimate: mipmaps, compression and GPU
-  padding are not included.
-- **Quality / Time of day / Backend / Shadows** — current state. Note that
-  three.js r188 removed `PCFSoftShadowMap`: it is requested but the renderer
-  downgrades it to `PCFShadowMap`, and the HUD reports the actual type.
 
 ## Engine feature status
 
