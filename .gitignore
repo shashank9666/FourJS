@@ -28,4 +28,5 @@ native/*.node
 
 # Rust build artifacts in demos/tools
 demos/
+devtools/
 **/.tmp-*
