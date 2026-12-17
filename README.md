@@ -1,85 +1,33 @@
-# three.js
+# FourJS
 
-[![NPM Package][npm]][npm-url]
-[![Build Size][build-size]][build-size-url]
-[![NPM Downloads][npm-downloads]][npmtrends-url]
-[![jsDelivr Downloads][jsdelivr-downloads]][jsdelivr-url]
-[![Discord][discord]][discord-url]
+FourJS is a [three.js fork](https://github.com/mrdoob/three.js) with a native Rust/wgpu rendering backend. It supports browser scenes, a standalone desktop viewer and headless rendering through a Node addon.
 
-#### JavaScript 3D library
-
-The aim of the project is to create an easy-to-use, lightweight, cross-browser, general-purpose 3D library. The current builds only include WebGL and WebGPU renderers but SVG and CSS3D renderers are also available as addons.
-
-[Examples](https://threejs.org/examples/) &mdash;
-[Docs](https://threejs.org/docs/) &mdash;
-[Manual](https://threejs.org/manual/) &mdash;
-[Wiki](https://github.com/mrdoob/three.js/wiki) &mdash;
-[Migrating](https://github.com/mrdoob/three.js/wiki/Migration-Guide) &mdash;
-[Questions](https://stackoverflow.com/questions/tagged/three.js) &mdash;
-[Forum](https://discourse.threejs.org/) &mdash;
-[Discord](https://discord.gg/56GBJwAnUS)
-
-### Usage
-
-This code creates a scene, a camera, and a geometric cube, and it adds the cube to the scene. It then creates a `WebGL` renderer for the scene and camera, and it adds that viewport to the `document.body` element. Finally, it animates the cube within the scene for the camera.
-
-```javascript
-import * as THREE from 'three';
-
-const width = window.innerWidth, height = window.innerHeight;
-
-// init
-
-const camera = new THREE.PerspectiveCamera( 70, width / height, 0.01, 10 );
-camera.position.z = 1;
-
-const scene = new THREE.Scene();
-
-const geometry = new THREE.BoxGeometry( 0.2, 0.2, 0.2 );
-const material = new THREE.MeshNormalMaterial();
-
-const mesh = new THREE.Mesh( geometry, material );
-scene.add( mesh );
-
-const renderer = new THREE.WebGLRenderer( { antialias: true } );
-renderer.setSize( width, height );
-renderer.setAnimationLoop( animate );
-document.body.appendChild( renderer.domElement );
-
-// animation
-
-function animate( time ) {
-
-	mesh.rotation.x = time / 2000;
-	mesh.rotation.y = time / 1000;
-
-	renderer.render( scene, camera );
-
-}
-```
-
-If everything goes well, you should see [this](https://jsfiddle.net/w43x5Lgh/).
-
-### Cloning this repository
-
-Cloning the repo with all its history results in a ~2 GB download. If you don't need the whole history you can use the `depth` parameter to significantly reduce download size.
+## Quick start
 
 ```sh
-git clone --depth=1 https://github.com/mrdoob/three.js.git
+git clone --depth 1 --branch fourjs https://github.com/shashank9666/FourJS.git
+cd FourJS
 ```
 
-### Change log
+**Browser:** Run `node demos/fourjs-house/tools/serve.mjs`, then open http://localhost:8085/demos/fourjs-house/index.html. It uses browser WebGPU with a WebGL2 fallback, not the native addon.
 
-[Releases](https://github.com/mrdoob/three.js/releases)
+**Native desktop:** With Rust/Cargo, a GPU driver and a desktop session, run:
 
+```sh
+cargo run --release --manifest-path demos/fourjs-house/native-viewer/Cargo.toml -- demos/fourjs-house/assets/house.glb
+```
 
-[npm]: https://img.shields.io/npm/v/three
-[npm-url]: https://www.npmjs.com/package/three
-[build-size]: https://badgen.net/bundlephobia/minzip/three
-[build-size-url]: https://bundlephobia.com/result?p=three
-[npm-downloads]: https://img.shields.io/npm/dw/three
-[npmtrends-url]: https://www.npmtrends.com/three
-[jsdelivr-downloads]: https://data.jsdelivr.com/v1/package/npm/three/badge?style=rounded
-[jsdelivr-url]: https://www.jsdelivr.com/package/npm/three
-[discord]: https://img.shields.io/discord/685241246557667386
-[discord-url]: https://discord.gg/56GBJwAnUS
+**Headless Node.js:** Follow the [native addon setup](native/README.md), then run `node demos/architectural-house/house.mjs` to render the apartment to PNGs.
+
+## Agent skill
+
+The [FourJS skill](.agents/skills/fourjs/SKILL.md) helps coding agents pick a renderer, run the demos, and find the relevant source. In Codex, open this checkout and try **`$fourjs Help me run the native house viewer`**. In other [Agent Skills](https://agentskills.io/specification)-compatible tools, copy the `fourjs` skill folder into the tool's skills directory and use it from this checkout.
+
+## Project map
+
+- [Demos](demos/README.md): browser, native desktop, hybrid and headless.
+- [House demo guide](demos/fourjs-house/README.md): controls, launch commands and renderer differences.
+- [Optimization techniques](OPTIMIZATION_TECHNIQUES.md): rendering and scene helpers.
+- [Three.js manual](https://threejs.org/manual/) and [examples](https://threejs.org/examples/): upstream browser workflows.
+
+FourJS is a rendering project, not a complete game engine.

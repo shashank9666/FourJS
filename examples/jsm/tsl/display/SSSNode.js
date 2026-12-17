@@ -207,12 +207,20 @@ class SSSNode extends Node {
 		this._frameId = uniform( 0 );
 
 		/**
-		 * A reference to the scene's main light.
+		 * A reference to the scene's main light (or first light when an array is provided).
 		 *
 		 * @private
-		 * @type {DirectionalLight}
+		 * @type {Light}
 		 */
-		this._mainLight = mainLight;
+		this._mainLight = Array.isArray( mainLight ) ? mainLight[ 0 ] : mainLight;
+
+		/**
+		 * List of lights evaluated for contact shadows.
+		 *
+		 * @private
+		 * @type {Light[]}
+		 */
+		this._lights = Array.isArray( mainLight ) ? mainLight : [ mainLight ];
 
 		/**
 		 * The camera the scene is rendered with.
@@ -350,36 +358,47 @@ class SSSNode extends Node {
 			// compute ray position and direction (in view-space)
 
 			const rayStartPosition = getViewPosition( uvNode, depth, this._cameraProjectionMatrixInverse ).toVar( 'rayStartPosition' );
-			const rayDirection = this._cameraViewMatrix.transformDirection( lightPosition( this._mainLight ).sub( lightTargetPosition( this._mainLight ) ) ).toConst( 'rayDirection' );
-			const rayEndPosition = rayStartPosition.add( rayDirection.mul( this.maxDistance ) ).toConst( 'rayEndPosition' );
-
-			// the ray in UV and projected depth, where it is linear, and its viewZ
-
-			const origin = vec3( uvNode, depth ).toConst();
-			const end = getScreenPositionAndDepth( rayEndPosition, this._cameraProjectionMatrix ).toConst();
-			const rayZ = ( s ) => getViewPosition( mix( origin.xy, end.xy, s ), mix( origin.z, end.z, s ), this._cameraProjectionMatrixInverse ).z;
-
 			// compute noise based ray offset
 			const noise = interleavedGradientNoise( screenCoordinate );
 			const offset = fract( noise.add( this._temporalOffset ) ).add( rand( uvNode.add( this._frameId ) ) ).toConst( 'offset' );
 
-			// step by pixels of the ray
+			const origin = vec3( uvNode, depth ).toConst();
+			const rayZ = ( endNode ) => ( s ) => getViewPosition( mix( origin.xy, endNode.xy, s ), mix( origin.z, endNode.z, s ), this._cameraProjectionMatrixInverse ).z;
 
-			const pixels = end.xy.sub( uvNode ).mul( this._resolution ).abs();
-			const steps = int( pixels.x.max( pixels.y ).mul( this.quality.clamp() ) ).toConst();
+			const combinedShadow = float( 1.0 ).toVar( 'combinedShadow' );
 
-			const result = traceLinear( this.depthNode, origin, end, {
-				steps,
-				parameter: ( index ) => index.add( offset ).div( float( steps ) ),
-				near: this._cameraNear,
-				far: this._cameraFar,
-				// an occluder is at most `thickness` in front of the ray
-				acceptHit: ( uv, s, raw ) => depthToViewZ( raw, this._cameraNear, this._cameraFar, this._camera ).sub( rayZ( s ) ).lessThan( this.thickness )
-			} );
+			for ( let i = 0; i < this._lights.length; i ++ ) {
 
-			const occlusion = result.hit.select( this.shadowIntensity, 0 );
+				const light = this._lights[ i ];
+				if ( ! light ) continue;
 
-			return occlusion.oneMinus();
+				const rayDirection = light.isDirectionalLight || light.target
+					? this._cameraViewMatrix.transformDirection( lightPosition( light ).sub( lightTargetPosition( light ) ) )
+					: this._cameraViewMatrix.transformPoint( lightPosition( light ) ).sub( rayStartPosition ).normalize();
+
+				const rayEndPosition = rayStartPosition.add( rayDirection.mul( this.maxDistance ) );
+				const end = getScreenPositionAndDepth( rayEndPosition, this._cameraProjectionMatrix ).toConst();
+
+				// step by pixels of the ray
+
+				const pixels = end.xy.sub( uvNode ).mul( this._resolution ).abs();
+				const steps = int( pixels.x.max( pixels.y ).mul( this.quality.clamp() ) ).toConst();
+
+				const result = traceLinear( this.depthNode, origin, end, {
+					steps,
+					parameter: ( index ) => index.add( offset ).div( float( steps ) ),
+					near: this._cameraNear,
+					far: this._cameraFar,
+					// an occluder is at most `thickness` in front of the ray
+					acceptHit: ( uv, s, raw ) => depthToViewZ( raw, this._cameraNear, this._cameraFar, this._camera ).sub( rayZ( end )( s ) ).lessThan( this.thickness )
+				} );
+
+				const occlusion = result.hit.select( this.shadowIntensity, 0 );
+				combinedShadow.mulAssign( occlusion.oneMinus() );
+
+			}
+
+			return combinedShadow;
 
 		} );
 
