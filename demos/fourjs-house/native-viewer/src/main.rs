@@ -9,7 +9,173 @@ use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 #[repr(C)] #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct Vertex { pos:[f32;3], normal:[f32;3], uv:[f32;2] }
+struct Vertex { pos:[f32;3], normal:[f32;3], uv:[f32;2], joints:[u32;4], weights:[f32;4] }
+
+#[repr(C)] #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct SkinUniforms { mats: [[[f32;4];4]; 128] }
+impl Default for SkinUniforms {
+    fn default() -> Self {
+        Self { mats: [Mat4::IDENTITY.to_cols_array_2d(); 128] }
+    }
+}
+
+#[derive(Clone)]
+struct NodeData {
+    parent: Option<usize>,
+    base_t: glam::Vec3,
+    base_r: glam::Quat,
+    base_s: glam::Vec3,
+    cur_t: glam::Vec3,
+    cur_r: glam::Quat,
+    cur_s: glam::Vec3,
+    world: Mat4,
+}
+
+struct SkinData {
+    joints: Vec<usize>,
+    ibms: Vec<Mat4>,
+}
+
+enum AnimProp { Translation(Vec<[f32;3]>), Rotation(Vec<[f32;4]>), Scale(Vec<[f32;3]>) }
+
+struct AnimChannel {
+    node_idx: usize,
+    times: Vec<f32>,
+    prop: AnimProp,
+}
+
+struct AnimSystem {
+    nodes: Vec<NodeData>,
+    skins: Vec<SkinData>,
+    channels: Vec<AnimChannel>,
+    duration: f32,
+}
+
+impl AnimSystem {
+    fn empty() -> Self { Self { nodes: Vec::new(), skins: Vec::new(), channels: Vec::new(), duration: 0.0 } }
+    fn evaluate(&mut self, time: f32) {
+        if self.nodes.is_empty() { return; }
+        for n in &mut self.nodes {
+            n.cur_t = n.base_t; n.cur_r = n.base_r; n.cur_s = n.base_s;
+        }
+        if self.duration > 0.001 {
+            let t = time % self.duration;
+            for ch in &self.channels {
+                if ch.times.is_empty() || ch.node_idx >= self.nodes.len() { continue; }
+                let (i0, i1, alpha) = if t <= ch.times[0] {
+                    (0, 0, 0.0)
+                } else if t >= *ch.times.last().unwrap() {
+                    let last = ch.times.len() - 1;
+                    (last, last, 0.0)
+                } else {
+                    let mut idx = 0;
+                    for k in 0..ch.times.len() - 1 {
+                        if t >= ch.times[k] && t <= ch.times[k + 1] { idx = k; break; }
+                    }
+                    let dt = (ch.times[idx + 1] - ch.times[idx]).max(1e-6);
+                    (idx, idx + 1, (t - ch.times[idx]) / dt)
+                };
+                let n = &mut self.nodes[ch.node_idx];
+                match &ch.prop {
+                    AnimProp::Translation(v) => {
+                        let a = glam::Vec3::from_array(v[i0]);
+                        let b = glam::Vec3::from_array(v[i1]);
+                        n.cur_t = a.lerp(b, alpha);
+                    }
+                    AnimProp::Rotation(v) => {
+                        let a = glam::Quat::from_array(v[i0]).normalize();
+                        let b = glam::Quat::from_array(v[i1]).normalize();
+                        n.cur_r = a.slerp(b, alpha);
+                    }
+                    AnimProp::Scale(v) => {
+                        let a = glam::Vec3::from_array(v[i0]);
+                        let b = glam::Vec3::from_array(v[i1]);
+                        n.cur_s = a.lerp(b, alpha);
+                    }
+                }
+            }
+        }
+        // Compute world matrices in topological order (parents before children via iterative passes)
+        let mut computed = vec![false; self.nodes.len()];
+        for _ in 0..16 {
+            let mut any = false;
+            for i in 0..self.nodes.len() {
+                if computed[i] { continue; }
+                let ready = match self.nodes[i].parent {
+                    None => true,
+                    Some(p) => computed[p],
+                };
+                if ready {
+                    let local = Mat4::from_scale_rotation_translation(self.nodes[i].cur_s, self.nodes[i].cur_r, self.nodes[i].cur_t);
+                    let parent_w = match self.nodes[i].parent {
+                        None => Mat4::IDENTITY,
+                        Some(p) => self.nodes[p].world,
+                    };
+                    self.nodes[i].world = parent_w * local;
+                    computed[i] = true;
+                    any = true;
+                }
+            }
+            if !any { break; }
+        }
+    }
+}
+
+struct CameraShot {
+    name: &'static str,
+    duration: f32,
+    yaw0: f32, yaw1: f32,
+    pitch0: f32, pitch1: f32,
+    dist0: f32, dist1: f32,
+    target0: Vec3, target1: Vec3,
+    fov_deg: f32,
+}
+
+struct CinematicDirector {
+    enabled: bool,
+    shot_idx: usize,
+    shot_time: f32,
+    shots: Vec<CameraShot>,
+}
+
+impl CinematicDirector {
+    fn default_shots() -> Self {
+        Self {
+            enabled: true,
+            shot_idx: 0,
+            shot_time: 0.0,
+            shots: vec![
+                CameraShot { name: "01: Cyberpunk Skyline Push-In", duration: 6.0, yaw0: 3.14, yaw1: 2.85, pitch0: 0.22, pitch1: 0.12, dist0: 18.0, dist1: 7.5, target0: Vec3::new(0.0, 2.2, 0.0), target1: Vec3::new(0.0, 1.2, 0.0), fov_deg: 46.0 },
+                CameraShot { name: "02: Low-Angle Hero Reveal", duration: 5.0, yaw0: 2.65, yaw1: 3.25, pitch0: -0.08, pitch1: 0.06, dist0: 3.6, dist1: 2.9, target0: Vec3::new(0.0, 1.0, 0.0), target1: Vec3::new(0.0, 1.25, 0.0), fov_deg: 35.0 },
+                CameraShot { name: "03: Street-Level Action Track", duration: 6.0, yaw0: 1.75, yaw1: 2.45, pitch0: 0.05, pitch1: 0.10, dist0: 5.5, dist1: 4.2, target0: Vec3::new(0.0, 1.1, -2.0), target1: Vec3::new(0.0, 1.15, 0.0), fov_deg: 40.0 },
+                CameraShot { name: "04: Dramatic Visor Close-Up", duration: 5.0, yaw0: 3.05, yaw1: 3.35, pitch0: 0.04, pitch1: 0.02, dist0: 2.0, dist1: 1.65, target0: Vec3::new(0.0, 1.48, 0.0), target1: Vec3::new(0.0, 1.52, 0.0), fov_deg: 30.0 },
+                CameraShot { name: "05: High-Angle Drone Dive", duration: 6.0, yaw0: 3.85, yaw1: 2.90, pitch0: 0.65, pitch1: 0.25, dist0: 14.0, dist1: 5.2, target0: Vec3::new(0.0, 1.5, -4.0), target1: Vec3::new(0.0, 1.1, 0.0), fov_deg: 48.0 },
+                CameraShot { name: "06: Plasma Blast Impact", duration: 6.0, yaw0: 3.35, yaw1: 2.95, pitch0: 0.08, pitch1: 0.14, dist0: 6.5, dist1: 9.5, target0: Vec3::new(0.0, 1.3, -6.0), target1: Vec3::new(0.0, 1.5, -10.0), fov_deg: 44.0 },
+                CameraShot { name: "07: 360 Hero Orbit", duration: 7.0, yaw0: 0.0, yaw1: 6.28, pitch0: 0.12, pitch1: 0.18, dist0: 4.2, dist1: 3.8, target0: Vec3::new(0.0, 1.15, 0.0), target1: Vec3::new(0.0, 1.2, 0.0), fov_deg: 38.0 },
+                CameraShot { name: "08: Neon Alley Silhouette", duration: 6.0, yaw0: 0.25, yaw1: -0.25, pitch0: 0.04, pitch1: 0.10, dist0: 6.0, dist1: 4.5, target0: Vec3::new(0.0, 1.2, 0.0), target1: Vec3::new(0.0, 1.3, 0.0), fov_deg: 36.0 },
+                CameraShot { name: "09: Aerial Avenue Pullback", duration: 7.0, yaw0: 3.14, yaw1: 3.40, pitch0: 0.35, pitch1: 0.55, dist0: 6.0, dist1: 22.0, target0: Vec3::new(0.0, 1.2, 0.0), target1: Vec3::new(0.0, 2.5, -8.0), fov_deg: 50.0 },
+                CameraShot { name: "10: Final Heroic Stance", duration: 6.0, yaw0: 2.90, yaw1: 3.14, pitch0: -0.04, pitch1: 0.05, dist0: 3.4, dist1: 2.6, target0: Vec3::new(0.0, 1.1, 0.0), target1: Vec3::new(0.0, 1.25, 0.0), fov_deg: 34.0 },
+            ],
+        }
+    }
+    fn update(&mut self, dt: f32, yaw: &mut f32, pitch: &mut f32, dist: &mut f32, target: &mut Vec3, fov_deg: &mut f32) {
+        if !self.enabled || self.shots.is_empty() { return; }
+        self.shot_time += dt;
+        if self.shot_time >= self.shots[self.shot_idx].duration {
+            self.shot_time = 0.0;
+            self.shot_idx = (self.shot_idx + 1) % self.shots.len();
+        }
+        let s = &self.shots[self.shot_idx];
+        let t = (self.shot_time / s.duration.max(0.01)).clamp(0.0, 1.0);
+        // Smoothstep easing within shot
+        let e = t * t * (3.0 - 2.0 * t);
+        *yaw = s.yaw0 + (s.yaw1 - s.yaw0) * e;
+        *pitch = s.pitch0 + (s.pitch1 - s.pitch0) * e;
+        *dist = s.dist0 + (s.dist1 - s.dist0) * e;
+        *target = s.target0.lerp(s.target1, e);
+        *fov_deg = s.fov_deg;
+    }
+}
 
 #[repr(C)] #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct GbufUniforms {
@@ -35,6 +201,7 @@ struct Primitive {
     model: Mat4, prev_model: Mat4, base_color:[f32;4], metallic:f32, roughness:f32, emissive:[f32;3],
     alpha_mode: u32, // 0=opaque,1=mask,2=blend
     gbuf_bg: wgpu::BindGroup, gbuf_ub: wgpu::Buffer,
+    skin_ub: wgpu::Buffer, skin_idx: Option<usize>, node_idx: usize,
     shadow_bg: wgpu::BindGroup, shadow_ub: wgpu::Buffer,
     transp_bg: wgpu::BindGroup, transp_ub: wgpu::Buffer,
 }
@@ -48,14 +215,26 @@ struct GBuffer {
 }
 struct HiZ { texture: wgpu::Texture, views: Vec<wgpu::TextureView>, mips: u32 }
 
-struct Cinematic { ssr_enabled: bool, ssr_strength: f32, ssr_max_dist: f32, ssao_enabled: bool, ssao_radius: f32, ssao_strength: f32, ssgi_enabled: bool, ssgi_strength: f32, ssgi_radius: f32, bloom_enabled: bool, bloom_threshold: f32, bloom_strength: f32, shadows_enabled: bool, taa: bool, fxaa: bool, exposure: f32, auto_exposure: bool, ev100: f32, agx_tonemap: bool, sun_intensity: f32, ambient_intensity: f32, time_of_day: f32, vignette: f32, chromatic_aberration: f32, film_grain: f32, saturation: f32, contrast: f32 }
-impl Cinematic { fn default()->Self{ Self{ ssr_enabled:true, ssr_strength:0.5, ssr_max_dist:30.0, ssao_enabled:true, ssao_radius:0.4, ssao_strength:1.0, ssgi_enabled:true, ssgi_strength:0.8, ssgi_radius:2.0, bloom_enabled:false, bloom_threshold:1.2, bloom_strength:0.0, shadows_enabled:true, taa:false, fxaa:true, exposure:0.95, auto_exposure:true, ev100:9.5, agx_tonemap:true, sun_intensity:2.4, ambient_intensity:1.0, time_of_day:15.5, vignette:0.05, chromatic_aberration:0.0, film_grain:0.0, saturation:1.02, contrast:1.04 } }
+struct Cinematic { ssr_enabled: bool, ssr_strength: f32, ssr_max_dist: f32, ssao_enabled: bool, ssao_radius: f32, ssao_strength: f32, ssgi_enabled: bool, ssgi_strength: f32, ssgi_radius: f32, bloom_enabled: bool, bloom_threshold: f32, bloom_strength: f32, shadows_enabled: bool, taa: bool, fxaa: bool, animation_enabled: bool, exposure: f32, auto_exposure: bool, ev100: f32, agx_tonemap: bool, sun_intensity: f32, ambient_intensity: f32, time_of_day: f32, vignette: f32, chromatic_aberration: f32, film_grain: f32, saturation: f32, contrast: f32 }
+impl Cinematic { fn default()->Self{ Self{ ssr_enabled:false, ssr_strength:0.0, ssr_max_dist:30.0, ssao_enabled:false, ssao_radius:0.45, ssao_strength:0.0, ssgi_enabled:false, ssgi_strength:0.0, ssgi_radius:2.0, bloom_enabled:true, bloom_threshold:0.85, bloom_strength:0.45, shadows_enabled:true, taa:true, fxaa:true, animation_enabled:true, exposure:0.22, auto_exposure:true, ev100:9.5, agx_tonemap:true, sun_intensity:0.35, ambient_intensity:0.25, time_of_day:20.5, vignette:0.25, chromatic_aberration:0.0, film_grain:0.0, saturation:1.15, contrast:1.15 } }
   fn from_env()->Self {
     let mut c=Self::default();
     c.ssr_enabled=env_bool("FOURJS_SSR_ENABLED",c.ssr_enabled);
     c.ssgi_enabled=env_bool("FOURJS_SSGI_ENABLED",c.ssgi_enabled);
+    c.ssao_enabled=env_bool("FOURJS_SSAO_ENABLED",c.ssao_enabled);
+    c.bloom_enabled=env_bool("FOURJS_BLOOM_ENABLED",c.bloom_enabled);
+    c.shadows_enabled=env_bool("FOURJS_SHADOWS_ENABLED",c.shadows_enabled);
+    c.taa=env_bool("FOURJS_TAA_ENABLED",c.taa);
+    c.fxaa=env_bool("FOURJS_FXAA_ENABLED",c.fxaa);
+    c.animation_enabled=env_bool("FOURJS_CHARACTER_ANIMATION_ENABLED",c.animation_enabled);
     c.ambient_intensity=env_f32("FOURJS_AMBIENT_INTENSITY",c.ambient_intensity);
     c.exposure=env_f32("FOURJS_EXPOSURE",c.exposure);
+    c.sun_intensity=env_f32("FOURJS_SUN_INTENSITY",c.sun_intensity);
+    c.time_of_day=env_f32("FOURJS_TIME_OF_DAY",c.time_of_day);
+    c.vignette=env_f32("FOURJS_VIGNETTE",c.vignette);
+    c.agx_tonemap=env_bool("FOURJS_AGX_ENABLED",c.agx_tonemap);
+    c.saturation=env_f32("FOURJS_SATURATION",c.saturation);
+    c.contrast=env_f32("FOURJS_CONTRAST",c.contrast);
     c
   }
 }
@@ -96,6 +275,11 @@ struct GpuState {
     bloom_threshold_bg: wgpu::BindGroup, bloom_blur_h_bg: wgpu::BindGroup, bloom_blur_v_bg: wgpu::BindGroup, bloom_ub: wgpu::Buffer,
     fxaa_bg: wgpu::BindGroup, fxaa_ub: wgpu::Buffer,
     primitives: Vec<Primitive>,
+    anim_sys: AnimSystem,
+    anim_start: Instant,
+    last_frame: Instant,
+    director: CinematicDirector,
+    fov_deg: f32,
     shadow_bgs: Vec<wgpu::BindGroup>,
     cam_target: Vec3, cam_r: f32, cam_theta: f32, cam_phi: f32,
     dragging: bool, panning: bool, last_mouse: (f64,f64),
@@ -111,9 +295,28 @@ struct U { viewProj: mat4x4<f32>, prevViewProj: mat4x4<f32>, model: mat4x4<f32>,
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var nTex: texture_2d<f32>;
 @group(0) @binding(4) var mrTex: texture_2d<f32>;
-struct VSIn { @location(0) pos:vec3<f32>, @location(1) normal:vec3<f32>, @location(2) uv:vec2<f32> };
+struct SkinU { mats: array<mat4x4<f32>, 128> };
+@group(0) @binding(5) var<uniform> skin: SkinU;
+struct VSIn { @location(0) pos:vec3<f32>, @location(1) normal:vec3<f32>, @location(2) uv:vec2<f32>, @location(3) joints:vec4<u32>, @location(4) weights:vec4<f32> };
 struct VSOut { @builtin(position) clip:vec4<f32>, @location(0) normal:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) wp:vec3<f32>, @location(3) curClip:vec4<f32>, @location(4) prevClip:vec4<f32> };
-@vertex fn vs(v:VSIn)->VSOut { var o:VSOut; let wp=u.model*vec4<f32>(v.pos,1.0); let prevWp=u.prevModel*vec4<f32>(v.pos,1.0); o.clip=u.viewProj*wp; o.curClip=o.clip; o.prevClip=u.prevViewProj*prevWp; let nm=mat3x3<f32>(u.n0.xyz,u.n1.xyz,u.n2.xyz); o.normal=normalize(nm*v.normal); o.uv=v.uv; o.wp=wp.xyz; return o; }
+@vertex fn vs(v:VSIn)->VSOut {
+  var o:VSOut;
+  var lp = vec4<f32>(v.pos, 1.0);
+  var ln = vec4<f32>(v.normal, 0.0);
+  let wsum = v.weights.x + v.weights.y + v.weights.z + v.weights.w;
+  if (wsum > 0.001) {
+    let m = skin.mats[min(v.joints.x, 127u)] * v.weights.x
+          + skin.mats[min(v.joints.y, 127u)] * v.weights.y
+          + skin.mats[min(v.joints.z, 127u)] * v.weights.z
+          + skin.mats[min(v.joints.w, 127u)] * v.weights.w;
+    lp = m * lp;
+    ln = m * ln;
+  }
+  let wp=u.model*lp; let prevWp=u.prevModel*lp;
+  o.clip=u.viewProj*wp; o.curClip=o.clip; o.prevClip=u.prevViewProj*prevWp;
+  let nm=mat3x3<f32>(u.n0.xyz,u.n1.xyz,u.n2.xyz);
+  o.normal=normalize(nm*ln.xyz); o.uv=v.uv; o.wp=wp.xyz; return o;
+}
 struct GOut { @location(0) n:vec4<f32>, @location(1) a:vec4<f32>, @location(2) e:vec4<f32>, @location(3) v:vec4<f32> };
 fn perturbNormal(N:vec3<f32>, wp:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
   let nMap = textureSample(nTex,samp,uv).xyz*2.0-1.0;
@@ -358,7 +561,7 @@ fn ldt(t:texture_2d<f32>, uv:vec2<f32>, dim:vec2<i32>)->vec4<f32>{ let c=clamp(v
   outc=(outc-0.5)*contrast+0.5;
   let dv=distance(i.uv,vec2<f32>(0.5)); outc *= 1.0 - smoothstep(0.4,0.9,dv)*vign;
   let g=(hash(i.uv*vec2<f32>(dim)+time)-0.5)*grain; outc+=g;
-  outc=pow(clamp(outc,vec3<f32>(0.0),vec3<f32>(1.0)), vec3<f32>(1.0/2.2));
+  outc=clamp(outc,vec3<f32>(0.0),vec3<f32>(1.0));
   return vec4<f32>(outc,1.0);
 }
 "# }
@@ -624,9 +827,10 @@ fn build_pipelines(device:&wgpu::Device, surface_fmt:wgpu::TextureFormat) -> (wg
         wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
         wgpu::BindGroupLayoutEntry{binding:3,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
         wgpu::BindGroupLayoutEntry{binding:4,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
+        wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::VERTEX,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
     ]});
     let gbuf_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("gbuf_pl"),bind_group_layouts:&[&gbuf_bgl],push_constant_ranges:&[]});
-    let vbuf = [wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2]}];
+    let vbuf = [wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Uint32x4,4=>Float32x4]}];
     let gbuf_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
         label:Some("gbuf"),layout:Some(&gbuf_pl),
         vertex:wgpu::VertexState{module:&gbuf_sm,entry_point:Some("vs"),buffers:&vbuf,compilation_options:Default::default()},
@@ -755,17 +959,93 @@ fn depth_to_hiz_shader() -> &'static str { r#"
 }
 "# }
 
-fn load_glb(device:&wgpu::Device, queue:&wgpu::Queue, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bgl:&wgpu::BindGroupLayout, transp_bgl:&wgpu::BindGroupLayout, tex_sampler:&wgpu::Sampler, path:&str)->Vec<Primitive>{
+fn load_glb(device:&wgpu::Device, queue:&wgpu::Queue, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bgl:&wgpu::BindGroupLayout, transp_bgl:&wgpu::BindGroupLayout, tex_sampler:&wgpu::Sampler, path:&str)->(Vec<Primitive>, AnimSystem){
     let (doc, buffers, images) = gltf::import(path).expect("load glb");
+    let mut anim_sys = AnimSystem::empty();
+    let node_count = doc.nodes().count();
+    let mut parents: Vec<Option<usize>> = vec![None; node_count];
+    for n in doc.nodes() {
+        for c in n.children() { parents[c.index()] = Some(n.index()); }
+    }
+    for n in doc.nodes() {
+        let (t, r, s) = n.transform().decomposed();
+        anim_sys.nodes.push(NodeData {
+            parent: parents[n.index()],
+            base_t: glam::Vec3::from_array(t),
+            base_r: glam::Quat::from_array(r),
+            base_s: glam::Vec3::from_array(s),
+            cur_t: glam::Vec3::from_array(t),
+            cur_r: glam::Quat::from_array(r),
+            cur_s: glam::Vec3::from_array(s),
+            world: Mat4::IDENTITY,
+        });
+    }
+    for skin in doc.skins() {
+        let reader = skin.reader(|b| Some(&buffers[b.index()]));
+        let ibms: Vec<Mat4> = reader.read_inverse_bind_matrices()
+            .map(|iter| iter.map(|m| Mat4::from_cols_array_2d(&m)).collect())
+            .unwrap_or_else(|| vec![Mat4::IDENTITY; skin.joints().count()]);
+        let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
+        anim_sys.skins.push(SkinData { joints, ibms });
+    }
+    if let Some(anim) = doc.animations().next() {
+        for ch in anim.channels() {
+            let reader = ch.reader(|b| Some(&buffers[b.index()]));
+            let Some(times) = reader.read_inputs() else { continue };
+            let times: Vec<f32> = times.collect();
+            if let Some(&max_t) = times.last() { anim_sys.duration = anim_sys.duration.max(max_t); }
+            let prop = match reader.read_outputs() {
+                Some(gltf::animation::util::ReadOutputs::Translations(v)) => AnimProp::Translation(v.collect()),
+                Some(gltf::animation::util::ReadOutputs::Rotations(v)) => AnimProp::Rotation(v.into_f32().collect()),
+                Some(gltf::animation::util::ReadOutputs::Scales(v)) => AnimProp::Scale(v.collect()),
+                _ => continue,
+            };
+            anim_sys.channels.push(AnimChannel { node_idx: ch.target().node().index(), times, prop });
+        }
+    }
+    anim_sys.evaluate(0.0);
+    let mut linear_img = vec![false; images.len()];
+    for mat in doc.materials() {
+        if let Some(n) = mat.normal_texture() { linear_img[n.texture().source().index()] = true; }
+        if let Some(mr) = mat.pbr_metallic_roughness().metallic_roughness_texture() { linear_img[mr.texture().source().index()] = true; }
+    }
     let mut gpu_tex: Vec<Arc<wgpu::TextureView>> = Vec::new();
-    for img in &images {
+    for (img_i, img) in images.iter().enumerate() {
         let (rgba,w,h) = match img.format {
             gltf::image::Format::R8G8B8A8 => (img.pixels.clone(), img.width, img.height),
             gltf::image::Format::R8G8B8 => { let mut o=Vec::with_capacity((img.width*img.height*4) as usize); for c in img.pixels.chunks(3){o.extend_from_slice(c); o.push(255);} (o,img.width,img.height) },
             _ => { let mut o=Vec::with_capacity((img.width*img.height*4) as usize); let n=match img.format{gltf::image::Format::R8=>1,gltf::image::Format::R8G8=>2,gltf::image::Format::R8G8B8=>3,gltf::image::Format::R8G8B8A8=>4,gltf::image::Format::R16=>2,gltf::image::Format::R16G16=>4,gltf::image::Format::R16G16B16=>6,gltf::image::Format::R16G16B16A16=>8,gltf::image::Format::R32G32B32FLOAT=>12,gltf::image::Format::R32G32B32A32FLOAT=>16}; for ch in img.pixels.chunks(n){ o.push(ch[0]); o.push(if n>1{ch[1]}else{ch[0]}); o.push(if n>2{ch[2]}else{ch[0]}); o.push(if n>3{ch[3]}else{255}); } (o,img.width,img.height) }
         };
-        let tex = device.create_texture(&wgpu::TextureDescriptor{label:Some("tex"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
-        queue.write_texture(wgpu::TexelCopyTextureInfo{texture:&tex,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All}, &rgba, wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(4*w),rows_per_image:Some(h)}, wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1});
+        let fmt = if linear_img.get(img_i).copied().unwrap_or(false) { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
+        let mips = ((w.max(h) as f32).log2().floor() as u32 + 1).max(1);
+        let tex = device.create_texture(&wgpu::TextureDescriptor{label:Some("tex"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},mip_level_count:mips,sample_count:1,dimension:wgpu::TextureDimension::D2,format:fmt,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+        let mut cur = rgba;
+        let mut cw = w;
+        let mut ch = h;
+        for level in 0..mips {
+            queue.write_texture(wgpu::TexelCopyTextureInfo{texture:&tex,mip_level:level,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All}, &cur, wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(4*cw),rows_per_image:Some(ch)}, wgpu::Extent3d{width:cw,height:ch,depth_or_array_layers:1});
+            if level + 1 < mips {
+                let nw = (cw / 2).max(1);
+                let nh = (ch / 2).max(1);
+                let mut next = vec![0u8; (nw * nh * 4) as usize];
+                for y in 0..nh {
+                    for x in 0..nw {
+                        for c in 0..4 {
+                            let sx = (x * 2).min(cw - 1);
+                            let sx1 = (sx + 1).min(cw - 1);
+                            let sy = (y * 2).min(ch - 1);
+                            let sy1 = (sy + 1).min(ch - 1);
+                            let p00 = cur[((sy * cw + sx) * 4 + c) as usize] as u32;
+                            let p10 = cur[((sy * cw + sx1) * 4 + c) as usize] as u32;
+                            let p01 = cur[((sy1 * cw + sx) * 4 + c) as usize] as u32;
+                            let p11 = cur[((sy1 * cw + sx1) * 4 + c) as usize] as u32;
+                            next[((y * nw + x) * 4 + c) as usize] = ((p00 + p10 + p01 + p11 + 2) >> 2) as u8;
+                        }
+                    }
+                }
+                cur = next; cw = nw; ch = nh;
+            }
+        }
         gpu_tex.push(Arc::new(tex.create_view(&Default::default())));
     }
     let white = Arc::new({ let t=device.create_texture(&wgpu::TextureDescriptor{label:Some("w"),size:wgpu::Extent3d{width:1,height:1,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}); queue.write_texture(wgpu::TexelCopyTextureInfo{texture:&t,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&[255,255,255,255],wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(4),rows_per_image:Some(1)},wgpu::Extent3d{width:1,height:1,depth_or_array_layers:1}); t.create_view(&Default::default())});
@@ -773,7 +1053,7 @@ fn load_glb(device:&wgpu::Device, queue:&wgpu::Queue, gbuf_bgl:&wgpu::BindGroupL
     let mr_d = Arc::new({ let t=device.create_texture(&wgpu::TextureDescriptor{label:Some("mr"),size:wgpu::Extent3d{width:1,height:1,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}); queue.write_texture(wgpu::TexelCopyTextureInfo{texture:&t,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&[255,255,0,255],wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(4),rows_per_image:Some(1)},wgpu::Extent3d{width:1,height:1,depth_or_array_layers:1}); t.create_view(&Default::default())});
     let mut prims = Vec::new();
     for scene in doc.scenes() { for node in scene.nodes() { collect_node(device,gbuf_bgl,shadow_bgl,transp_bgl,tex_sampler,&buffers,&gpu_tex,&white,&normal_d,&mr_d,node,Mat4::IDENTITY,&mut prims); } }
-    prims
+    (prims, anim_sys)
 }
 
 fn collect_node(device:&wgpu::Device, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bgl:&wgpu::BindGroupLayout, transp_bgl:&wgpu::BindGroupLayout, tex_sampler:&wgpu::Sampler, buffers:&[gltf::buffer::Data], gpu_tex:&[Arc<wgpu::TextureView>], white:&Arc<wgpu::TextureView>, normal_d:&Arc<wgpu::TextureView>, mr_d:&Arc<wgpu::TextureView>, node:gltf::Node, parent:Mat4, out:&mut Vec<Primitive>){
@@ -786,9 +1066,11 @@ fn collect_node(device:&wgpu::Device, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bg
             let positions:Vec<[f32;3]>=positions.collect();
             let normals:Vec<[f32;3]>=reader.read_normals().map(|n| n.collect()).unwrap_or_else(|| vec![[0.0,1.0,0.0];positions.len()]);
             let uvs:Vec<[f32;2]>=reader.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_else(|| vec![[0.0,0.0];positions.len()]);
+            let joints:Vec<[u32;4]>=reader.read_joints(0).map(|j| j.into_u16().map(|x| [x[0] as u32, x[1] as u32, x[2] as u32, x[3] as u32]).collect()).unwrap_or_else(|| vec![[0,0,0,0];positions.len()]);
+            let weights:Vec<[f32;4]>=reader.read_weights(0).map(|w| w.into_f32().collect()).unwrap_or_else(|| vec![[0.0,0.0,0.0,0.0];positions.len()]);
             let indices:Vec<u32>=reader.read_indices().map(|i| i.into_u32().collect()).unwrap_or_else(|| (0..positions.len() as u32).collect());
             let mut verts=Vec::with_capacity(positions.len());
-            for i in 0..positions.len(){ verts.push(Vertex{pos:positions[i], normal:*normals.get(i).unwrap_or(&[0.0,1.0,0.0]), uv:*uvs.get(i).unwrap_or(&[0.0,0.0])}); }
+            for i in 0..positions.len(){ verts.push(Vertex{pos:positions[i], normal:*normals.get(i).unwrap_or(&[0.0,1.0,0.0]), uv:*uvs.get(i).unwrap_or(&[0.0,0.0]), joints:*joints.get(i).unwrap_or(&[0,0,0,0]), weights:*weights.get(i).unwrap_or(&[0.0,0.0,0.0,0.0])}); }
             let vb=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("vb"),contents:bytemuck::cast_slice(&verts),usage:wgpu::BufferUsages::VERTEX});
             let ib=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("ib"),contents:bytemuck::cast_slice(&indices),usage:wgpu::BufferUsages::INDEX});
             let mat=prim.material(); let pbr=mat.pbr_metallic_roughness();
@@ -798,12 +1080,14 @@ fn collect_node(device:&wgpu::Device, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bg
             let n_view=mat.normal_texture().and_then(|t| gpu_tex.get(t.texture().source().index())).unwrap_or(normal_d);
             let mr_view=pbr.metallic_roughness_texture().and_then(|t| gpu_tex.get(t.texture().source().index())).unwrap_or(mr_d);
             let gbuf_ub=device.create_buffer(&wgpu::BufferDescriptor{label:Some("gbuf_ub"),size:std::mem::size_of::<GbufUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+            let skin_ub=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("skin_ub"),contents:bytemuck::bytes_of(&SkinUniforms::default()),usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST});
             let gbuf_bg=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("gbuf_bg"),layout:gbuf_bgl,entries:&[
                 wgpu::BindGroupEntry{binding:0,resource:gbuf_ub.as_entire_binding()},
                 wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(bc_view)},
                 wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(tex_sampler)},
                 wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(n_view)},
                 wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(mr_view)},
+                wgpu::BindGroupEntry{binding:5,resource:skin_ub.as_entire_binding()},
             ]});
             let shadow_ub=device.create_buffer(&wgpu::BufferDescriptor{label:Some("shadow_ub"),size:std::mem::size_of::<ShadowUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
             let shadow_bg=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shadow_bg"),layout:shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]});
@@ -815,7 +1099,7 @@ fn collect_node(device:&wgpu::Device, gbuf_bgl:&wgpu::BindGroupLayout, shadow_bg
                 wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(n_view)},
                 wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(mr_view)},
             ]});
-            out.push(Primitive{vb,ib,index_count:indices.len() as u32,model:world,prev_model:world,base_color:bc,metallic:mr,roughness:rr,emissive:em,alpha_mode,gbuf_bg,gbuf_ub,shadow_bg,shadow_ub,transp_bg,transp_ub});
+            out.push(Primitive{vb,ib,index_count:indices.len() as u32,model:world,prev_model:world,base_color:bc,metallic:mr,roughness:rr,emissive:em,alpha_mode,gbuf_bg,gbuf_ub,skin_ub,skin_idx:node.skin().map(|s| s.index()),node_idx:node.index(),shadow_bg,shadow_ub,transp_bg,transp_ub});
         }
     }
     for child in node.children(){ collect_node(device,gbuf_bgl,shadow_bgl,transp_bgl,tex_sampler,buffers,gpu_tex,white,normal_d,mr_d,child,world,out); }
@@ -828,7 +1112,7 @@ fn build_shadow_pipeline(device:&wgpu::Device)->(wgpu::RenderPipeline,wgpu::Bind
   let sm=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("shadow"),source:wgpu::ShaderSource::Wgsl(shadow_shader().into())});
   let bgl=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shadow_bgl"),entries:&[wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
   let pl=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:None,bind_group_layouts:&[&bgl],push_constant_ranges:&[]});
-  let vbuf=[wgpu::VertexBufferLayout{array_stride:32,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2]}];
+  let vbuf=[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Uint32x4,4=>Float32x4]}];
   let p=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("shadow"),layout:Some(&pl),vertex:wgpu::VertexState{module:&sm,entry_point:Some("vs"),buffers:&vbuf,compilation_options:Default::default()},fragment:None,primitive:wgpu::PrimitiveState{topology:wgpu::PrimitiveTopology::TriangleList,cull_mode:Some(wgpu::Face::Back),..Default::default()},depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:wgpu::DepthBiasState{constant:2,slope_scale:2.0,clamp:0.0}}),multisample:Default::default(),multiview:None,cache:None});
   (p,bgl)
 }
@@ -950,7 +1234,7 @@ fn build_transparent_pipeline(device:&wgpu::Device)->(wgpu::RenderPipeline,wgpu:
     wgpu::BindGroupLayoutEntry{binding:4,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
   ]});
   let pl=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:None,bind_group_layouts:&[&bgl],push_constant_ranges:&[]});
-  let vbuf=[wgpu::VertexBufferLayout{array_stride:32,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2]}];
+  let vbuf=[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Uint32x4,4=>Float32x4]}];
   let p=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("transp"),layout:Some(&pl),vertex:wgpu::VertexState{module:&sm,entry_point:Some("vs"),buffers:&vbuf,compilation_options:Default::default()},fragment:Some(wgpu::FragmentState{module:&sm,entry_point:Some("fs"),targets:&[Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba16Float,blend:Some(wgpu::BlendState::ALPHA_BLENDING),write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),primitive:wgpu::PrimitiveState{topology:wgpu::PrimitiveTopology::TriangleList,cull_mode:None,..Default::default()},depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth24Plus,depth_write_enabled:false,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:Default::default()}),multisample:Default::default(),multiview:None,cache:None});
   (p,bgl)
 }
@@ -1036,8 +1320,8 @@ impl ApplicationHandler for App {
         let env_path = std::path::PathBuf::from(&glb_path).parent().unwrap_or(std::path::Path::new(".")).join("env_1k.hdr");
         let env_view = if env_path.exists() { println!("Loading HDR: {}", env_path.display()); load_hdr_texture(&device,&queue,&env_path) } else { println!("HDR not found, using fallback"); make_rtv(&device,1,1,wgpu::TextureFormat::Rgba16Float) };
         let brdf_view = make_brdf_lut(&device,&queue);
-        let primitives = load_glb(&device,&queue,&gbuf_bgl,&shadow_bgl,&transp_bgl,&tex_sampler,&glb_path);
-        println!("Loaded {} primitives", primitives.len());
+        let (primitives, anim_sys) = load_glb(&device,&queue,&gbuf_bgl,&shadow_bgl,&transp_bgl,&tex_sampler,&glb_path);
+        println!("Loaded {} primitives, {} nodes, {} skins, {} anim channels", primitives.len(), anim_sys.nodes.len(), anim_sys.skins.len(), anim_sys.channels.len());
         let light_ub = device.create_buffer(&wgpu::BufferDescriptor{label:Some("light_ub"),size:std::mem::size_of::<LightUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let ssr_ub = device.create_buffer(&wgpu::BufferDescriptor{label:Some("ssr_ub"),size:std::mem::size_of::<SsrUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let shadow_ub = device.create_buffer(&wgpu::BufferDescriptor{label:Some("shadow_ub"),size:std::mem::size_of::<ShadowUniforms>() as u64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
@@ -1155,7 +1439,9 @@ impl ApplicationHandler for App {
         ]});
         let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shadow_bg"),layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]});
         let shadow_bgs: Vec<wgpu::BindGroup> = primitives.iter().map(|p| device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&shadow_bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:shadow_ub.as_entire_binding()}]})).collect();
-        self.state = Some(GpuState{ window,surface,device,queue,config,gbuf_pipeline,light_pipeline,hiz_pipeline,depth_hiz_pipeline:depth_hiz_p,ssr_pipeline,composite_pipeline,shadow_pipeline,shadow_bgl,taa_pipeline,taa_bgl,ssao_pipeline,ssao_bgl,ssgi_pipeline,ssgi_bgl,ssgi_temporal_pipeline,ssgi_temporal_bgl,ssgi_denoise_pipeline,ssgi_denoise_bgl,add_blend_pipeline,add_blend_bgl,transp_pipeline,transp_bgl,bloom_threshold_pipeline,bloom_blur_pipeline,bloom_bgl,bloom_blur_bgl,fxaa_pipeline,fxaa_bgl,blit_pipeline,blit_bgl,gbuf_bgl,light_bgl,hiz_bgl,depth_hiz_bgl,ssr_bgl,composite_bgl,tex_sampler,nearest,shadow_sampler,gbuf,hiz,hdr,ssr,ssao_tex,ssgi_tex,ssgi_a,ssgi_b,ssgi_denoised,ssgi_history:false,bloom_a,bloom_b,taa_a,taa_b,taa_history:false,shadow_map,shadow_bg,shadow_ub,env_view,brdf_view,light_bg,light_ub,hiz_bgs,depth_hiz_bg,ssr_bg,ssr_ub,composite_bg,composite_ub,taa_bg_a,taa_bg_b,taa_ub,ssao_bg,ssao_ub,ssgi_bg,ssgi_ub,ssgi_temporal_bg_a,ssgi_temporal_bg_b,ssgi_temporal_ub,ssgi_denoise_bg,ssgi_denoise_ub,bloom_threshold_bg,bloom_blur_h_bg,bloom_blur_v_bg,bloom_ub,fxaa_bg,fxaa_ub,primitives,shadow_bgs,cam_target:Vec3::new(0.0,1.2,0.0),cam_r:12.0,cam_theta:0.8,cam_phi:1.1,dragging:false,panning:false,last_mouse:(0.0,0.0),frames:0,fps_timer:Instant::now(),fps:0.0,frame_index:0,prev_vp:Mat4::IDENTITY,cfg:Cinematic::from_env() });
+        let mut director = CinematicDirector::default_shots();
+        director.enabled = env_bool("FOURJS_CINEMATIC_CAMERA_ENABLED", director.enabled);
+        self.state = Some(GpuState{ window,surface,device,queue,config,gbuf_pipeline,light_pipeline,hiz_pipeline,depth_hiz_pipeline:depth_hiz_p,ssr_pipeline,composite_pipeline,shadow_pipeline,shadow_bgl,taa_pipeline,taa_bgl,ssao_pipeline,ssao_bgl,ssgi_pipeline,ssgi_bgl,ssgi_temporal_pipeline,ssgi_temporal_bgl,ssgi_denoise_pipeline,ssgi_denoise_bgl,add_blend_pipeline,add_blend_bgl,transp_pipeline,transp_bgl,bloom_threshold_pipeline,bloom_blur_pipeline,bloom_bgl,bloom_blur_bgl,fxaa_pipeline,fxaa_bgl,blit_pipeline,blit_bgl,gbuf_bgl,light_bgl,hiz_bgl,depth_hiz_bgl,ssr_bgl,composite_bgl,tex_sampler,nearest,shadow_sampler,gbuf,hiz,hdr,ssr,ssao_tex,ssgi_tex,ssgi_a,ssgi_b,ssgi_denoised,ssgi_history:false,bloom_a,bloom_b,taa_a,taa_b,taa_history:false,shadow_map,shadow_bg,shadow_ub,env_view,brdf_view,light_bg,light_ub,hiz_bgs,depth_hiz_bg,ssr_bg,ssr_ub,composite_bg,composite_ub,taa_bg_a,taa_bg_b,taa_ub,ssao_bg,ssao_ub,ssgi_bg,ssgi_ub,ssgi_temporal_bg_a,ssgi_temporal_bg_b,ssgi_temporal_ub,ssgi_denoise_bg,ssgi_denoise_ub,bloom_threshold_bg,bloom_blur_h_bg,bloom_blur_v_bg,bloom_ub,fxaa_bg,fxaa_ub,primitives,anim_sys,anim_start:Instant::now(),last_frame:Instant::now(),director,fov_deg:42.0,shadow_bgs,cam_target:Vec3::new(0.0,1.2,0.0),cam_r:12.0,cam_theta:0.8,cam_phi:1.1,dragging:false,panning:false,last_mouse:(0.0,0.0),frames:0,fps_timer:Instant::now(),fps:0.0,frame_index:0,prev_vp:Mat4::IDENTITY,cfg:Cinematic::from_env() });
     }
     fn window_event(&mut self, event_loop:&ActiveEventLoop, _id:WindowId, event:WindowEvent) {
         let Some(s)=self.state.as_mut() else { return };
@@ -1203,12 +1489,21 @@ impl ApplicationHandler for App {
 
 
 fn render(s:&mut GpuState) {
+    let now = Instant::now();
+    let dt = (now - s.last_frame).as_secs_f32().min(0.1);
+    s.last_frame = now;
+    let elapsed = (now - s.anim_start).as_secs_f32();
+    if s.cfg.animation_enabled { s.anim_sys.evaluate(elapsed); }
+    let mut pitch = std::f32::consts::FRAC_PI_2 - s.cam_phi;
+    s.director.update(dt, &mut s.cam_theta, &mut pitch, &mut s.cam_r, &mut s.cam_target, &mut s.fov_deg);
+    s.cam_phi = (std::f32::consts::FRAC_PI_2 - pitch).clamp(0.15, 3.0);
+
     let frame = match s.surface.get_current_texture() { Ok(f)=>f, Err(wgpu::SurfaceError::Lost)=>{ s.surface.configure(&s.device,&s.config); return; }, Err(wgpu::SurfaceError::OutOfMemory)=>return, Err(_)=>return };
     let swap = frame.texture.create_view(&Default::default());
     let cam_pos = s.cam_target + Vec3::new(s.cam_r*s.cam_phi.sin()*s.cam_theta.sin(), s.cam_r*s.cam_phi.cos(), s.cam_r*s.cam_phi.sin()*s.cam_theta.cos());
     let view_mat = Mat4::look_at_rh(cam_pos, s.cam_target, Vec3::Y);
     let jitter = if s.cfg.taa { let j=halton(s.frame_index%16+1); [(j.0-0.5)*2.0/s.config.width as f32, (j.1-0.5)*2.0/s.config.height as f32] } else { [0.0,0.0] };
-    let mut proj = Mat4::perspective_rh(55f32.to_radians(), s.config.width as f32 / s.config.height.max(1) as f32, 0.1, 200.0);
+    let mut proj = Mat4::perspective_rh(s.fov_deg.to_radians(), s.config.width as f32 / s.config.height.max(1) as f32, 0.1, 200.0);
     proj.z_axis.x += jitter[0]; proj.z_axis.y += jitter[1];
     let vp = proj * view_mat;
     let inv_vp = vp.inverse();
@@ -1226,6 +1521,20 @@ fn render(s:&mut GpuState) {
     } else { Mat4::IDENTITY };
 
     for p in &mut s.primitives {
+        if let Some(sk_idx) = p.skin_idx {
+            if let Some(sk) = s.anim_sys.skins.get(sk_idx) {
+                let mut su = SkinUniforms::default();
+                for (j, &j_node) in sk.joints.iter().enumerate().take(128) {
+                    let j_world = s.anim_sys.nodes.get(j_node).map(|n| n.world).unwrap_or(Mat4::IDENTITY);
+                    let ibm = sk.ibms.get(j).copied().unwrap_or(Mat4::IDENTITY);
+                    su.mats[j] = (j_world * ibm).to_cols_array_2d();
+                }
+                s.queue.write_buffer(&p.skin_ub, 0, bytemuck::bytes_of(&su));
+                p.model = Mat4::IDENTITY;
+            }
+        } else if let Some(n) = s.anim_sys.nodes.get(p.node_idx) {
+            p.model = n.world;
+        }
         let nm = p.model.inverse().transpose();
         let u = GbufUniforms {
             view_proj: vp.to_cols_array_2d(),
